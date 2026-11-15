@@ -1,0 +1,366 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Plumbing;
+using DID.RirKit.Core;
+using DID.RirKit.Revit;
+using static DID.RirKit.LiveTests.Fixtures;
+
+namespace DID.RirKit.LiveTests;
+
+/// <summary>
+/// PipeJoiner, RoutingPreflight and PipeCaps against a live document. The test network (Network):
+/// a 100 mm main along +X from (0, 0) to (8000, 0) split at three branch points (2000, 4000, 6000),
+/// three 50 mm branches going down 1500 mm from those points, an elbow at (8000, 0) into a 100 mm
+/// riser along +Y to (8000, 2000), and an inline 100 → 50 mm transition there into a 50 mm pipe to
+/// (8000, 4000). System 'Domestic Cold Water', elevation 3000 mm.
+/// </summary>
+public static class JoinerTests
+{
+    private const double MmPerFoot = 304.8;
+    private const double Z = 3000;
+    private static readonly double[] BranchXs = { 2000, 4000, 6000 };
+
+    // Elbow 1 + Tee 3 (each 100/100/50, so + 1 reducer each) + Transition 1.
+    private const int NetworkFittingCount = 8;
+
+    [LiveTest]
+    public static void Joiner_Network_CountsMatch(Document doc)
+    {
+        int before = FittingCount(doc);
+        var pipes = Network(doc);
+        var (joints, results) = JoinAll(doc, pipes, null);
+
+        var summary = JointClassifier.Summarize(joints);
+        AssertTrue(summary == "Elbow 1, Tee 3, Transition 1", $"summary: '{summary}'");
+        AssertTrue(Connected(joints).All(i => results[i].Fitting is not null), "every connection should return a fitting");
+        AssertTrue(FittingCount(doc) == before + NetworkFittingCount,
+            $"expected {NetworkFittingCount} new fitting instances, found {FittingCount(doc) - before}");
+    }
+
+    [LiveTest]
+    public static void Joiner_AllJointEndsConnected(Document doc)
+    {
+        var pipes = Network(doc);
+        var (joints, _) = JoinAll(doc, pipes, null);
+        AssertAllEndsConnected(joints, pipes);
+    }
+
+    [LiveTest]
+    public static void Joiner_Rerun_KeepsFittingIds(Document doc)
+    {
+        var pipes = Network(doc);
+        var (joints, first) = JoinAll(doc, pipes, null);
+        int countAfterFirst = FittingCount(doc);
+        var firstIds = Connected(joints).Select(i => first[i].Fitting!.Id).ToList();
+
+        var (joints2, second) = JoinAll(doc, pipes, first.Select(r => r.Fitting).ToArray());
+
+        AssertTrue(joints2.Count == joints.Count, "rerun should see the same joints");
+        foreach (var i in Connected(joints2))
+            AssertTrue(second[i].Reused, $"joint {i} should be reused: {second[i].Detail}");
+        var secondIds = Connected(joints2).Select(i => second[i].Fitting!.Id).ToList();
+        AssertTrue(firstIds.SequenceEqual(secondIds),
+            $"fitting ids changed: [{Ids(firstIds)}] -> [{Ids(secondIds)}]");
+        AssertTrue(Connected(joints2).All(i => second[i].Detail.EndsWith(" · kept")), "reused details end with ' · kept'");
+        AssertTrue(FittingCount(doc) == countAfterFirst,
+            $"fitting count changed on rerun: {countAfterFirst} -> {FittingCount(doc)}");
+    }
+
+    [LiveTest]
+    public static void Joiner_Reordered_NoOrphans(Document doc)
+    {
+        var pipes = Network(doc);
+        var (joints, first) = JoinAll(doc, pipes, null);
+        int countAfterFirst = FittingCount(doc);
+
+        // Shift previous by one position: joint i receives the fitting of joint i + 1.
+        int n = first.Count;
+        var shifted = Enumerable.Range(0, n).Select(i => first[(i + 1) % n].Fitting).ToArray();
+        var ownIds = first.Select(r => r.Fitting?.Id).ToArray();
+        bool foreignPrevious = Connected(joints).Any(i =>
+            shifted[i] is { IsValidObject: true } p && p.Id != ownIds[i]);
+        AssertTrue(foreignPrevious, "setup: some connection should receive another joint's fitting as previous");
+
+        var reversed = pipes.AsEnumerable().Reverse().ToList();
+        var (joints2, second) = JoinAll(doc, reversed, shifted);
+
+        AssertTrue(JointClassifier.Summarize(joints2) == "Elbow 1, Tee 3, Transition 1", "reordered network classifies the same");
+        AssertTrue(Connected(joints2).All(i => second[i].Fitting is { IsValidObject: true }), "every connection has a valid fitting");
+        AssertTrue(FittingCount(doc) == countAfterFirst,
+            $"fitting count should stay {countAfterFirst} (no orphans), is {FittingCount(doc)}");
+        AssertAllEndsConnected(joints2, reversed);
+    }
+
+    [LiveTest]
+    public static void Joiner_AfterPipeMoved_RecreatesOnlyThatJoint(Document doc)
+    {
+        var pipes = Network(doc);
+        var (joints, first) = JoinAll(doc, pipes, null);
+
+        // Move the middle branch 300 mm along the main; the helper re-splits the main there.
+        var moved = NetworkSpecs(doc, new[] { 2000.0, 4300.0, 6000.0 }, PipeTypeNamed(doc, "Default").Id);
+        var updated = new HashSet<int>();
+        for (int i = 0; i < pipes.Count; i++)
+            if (PipeFactory.Update(pipes[i], moved[i], doc.Application.VertexTolerance) == PipeChange.Updated)
+                updated.Add(i);
+        doc.Regenerate();
+        AssertTrue(updated.Count == 3, $"setup: expected 3 updated pipes (2 main parts + branch), got {updated.Count}");
+
+        var (joints2, second) = JoinAll(doc, pipes, first.Select(r => r.Fitting).ToArray());
+
+        AssertTrue(joints2.Count == joints.Count, "same number of joints after the move");
+        AssertAllEndsConnected(joints2, pipes);
+        foreach (var i in Connected(joints2))
+        {
+            bool touched = joints2[i].Ends.Any(e => updated.Contains(e.PipeIndex));
+            if (touched)
+                AssertTrue(!second[i].Reused, $"joint {i} touches a moved pipe and should be recreated: {second[i].Detail}");
+            else
+                AssertTrue(second[i].Reused && second[i].Fitting!.Id == first[i].Fitting!.Id,
+                    $"joint {i} is untouched and should keep its fitting: {second[i].Detail}");
+        }
+        AssertTrue(Connected(joints2).Count(i => second[i].Reused) == 2, "exactly the elbow and the transition are kept");
+    }
+
+    [LiveTest]
+    public static void Preflight_MissingElbowRule_NamesRule(Document doc)
+    {
+        var standard = PipeTypeNamed(doc, "Default");
+        AssertTrue(RoutingPreflight.Check(standard, JointKind.Elbow) is null, "setup: 'Default' has an elbow rule");
+
+        var type = TypeWithoutElbows(doc);
+        var message = RoutingPreflight.Check(type, JointKind.Elbow);
+        AssertTrue(message is not null && message.Contains("no Elbow rule") && message.Contains(type.Name),
+            $"expected a 'no Elbow rule' message naming the type, got '{message}'");
+        AssertTrue(RoutingPreflight.Check(type, JointKind.Tee) is null, "the tee rule is still there");
+    }
+
+    [LiveTest]
+    public static void Join_MissingRule_Throws_AndOtherJointsStillWork(Document doc)
+    {
+        var type = TypeWithoutElbows(doc);
+        var pipes = NetworkSpecs(doc, BranchXs, type.Id).Select(s => PipeFactory.Create(doc, s)).ToList();
+        PipeJoiner.RestoreTrimmedFreeEnds(pipes, doc.Application.VertexTolerance);
+        doc.Regenerate();
+        var joints = JointClassifier.Classify(PipeJoiner.CollectEnds(pipes), 1 / MmPerFoot, 1e-3);
+
+        var elbow = joints.Single(j => j.Kind == JointKind.Elbow);
+        string? thrown = null;
+        try { PipeJoiner.Join(doc, elbow, pipes, null); }
+        catch (InvalidOperationException ex) { thrown = ex.Message; }
+        AssertTrue(thrown is not null && thrown.Contains("no Elbow rule"), $"expected InvalidOperationException 'no Elbow rule', got '{thrown}'");
+
+        foreach (var joint in joints.Where(j => j.Kind is not (JointKind.OpenEnd or JointKind.Elbow)))
+        {
+            var result = PipeJoiner.Join(doc, joint, pipes, null);
+            AssertTrue(result.Fitting is not null, $"{joint.Kind} should still be joined: {result.Detail}");
+            foreach (var end in joint.Ends)
+                AssertTrue(FittingChain.EndConnector(pipes[end.PipeIndex], end.EndIndex).IsConnected,
+                    $"{joint.Kind}: pipe {end.PipeIndex} end {end.EndIndex} should be connected");
+        }
+    }
+
+    [LiveTest]
+    public static void Caps_OpenPipe_TwoCaps(Document doc)
+    {
+        var pipe = PipeFactory.Create(doc, Spec(doc, Mm(0, 0, Z), Mm(2000, 0, Z), 50, PipeTypeNamed(doc, "Default").Id));
+        doc.Regenerate();
+
+        var caps = PipeCaps.CapOpenEnds(doc, pipe, null);
+
+        AssertTrue(caps.Length == 2, $"expected 2 results, got {caps.Length}");
+        AssertTrue(caps[0] is not null && caps[1] is not null, "both ends should get a cap");
+        AssertTrue(caps[0]!.Id != caps[1]!.Id, "two distinct caps");
+        for (int e = 0; e < 2; e++)
+            AssertTrue(FittingChain.At(pipe, e).Select(f => f.Id).SequenceEqual(new[] { caps[e]!.Id }),
+                $"cap {e} should be the only fitting at end {e}");
+    }
+
+    [LiveTest]
+    public static void Caps_Rerun_KeepsIds(Document doc)
+    {
+        var pipe = PipeFactory.Create(doc, Spec(doc, Mm(0, 0, Z), Mm(2000, 0, Z), 50, PipeTypeNamed(doc, "Default").Id));
+        doc.Regenerate();
+        var first = PipeCaps.CapOpenEnds(doc, pipe, null);
+        int count = FittingCount(doc);
+
+        var second = PipeCaps.CapOpenEnds(doc, pipe, first);
+
+        AssertTrue(second[0]?.Id == first[0]?.Id && second[1]?.Id == first[1]?.Id && second[0] is not null && second[1] is not null,
+            $"cap ids changed: [{first[0]?.Id}, {first[1]?.Id}] -> [{second[0]?.Id}, {second[1]?.Id}]");
+        AssertTrue(FittingCount(doc) == count, $"fitting count changed: {count} -> {FittingCount(doc)}");
+    }
+
+    [LiveTest]
+    public static void Caps_ConnectedEnd_IsNull(Document doc)
+    {
+        var (a, _, _, _, elbow) = ElbowPair(doc, PipeTypeNamed(doc, "Default").Id);
+
+        var caps = PipeCaps.CapOpenEnds(doc, a, null);
+
+        AssertTrue(caps[0] is not null, "the free start should get a cap");
+        AssertTrue(caps[1] is null, $"the end with the elbow should be null, got {caps[1]?.Id}");
+        AssertTrue(elbow.IsValidObject && FittingChain.At(a, 1).Any(f => f.Id == elbow.Id), "the elbow stays connected");
+    }
+
+    [LiveTest]
+    public static void Restore_AfterNeighbourMoved_RestoresSourceLength(Document doc)
+    {
+        var (a, specA, b, specB, elbow) = ElbowPair(doc, PipeTypeNamed(doc, "Default").Id);
+        var far = specB with { Start = Mm(20000, 20000, Z), End = Mm(23000, 20000, Z) };
+        PipeFactory.Update(b, far, doc.Application.VertexTolerance);
+        doc.Regenerate();
+        AssertTrue(!elbow.IsValidObject, "setup: moving B should delete the elbow");
+        AssertTrue(CurveOf(a).Length < specA.Start.DistanceTo(specA.End) - 1 / MmPerFoot, "setup: A should still be trimmed");
+
+        int restored = PipeJoiner.RestoreTrimmedFreeEnds(new[] { a, b }, doc.Application.VertexTolerance);
+        doc.Regenerate();
+
+        AssertTrue(restored == 1, $"expected 1 restored pipe, got {restored}");
+        var curve = CurveOf(a);
+        AssertTrue(curve.GetEndPoint(0).IsAlmostEqualTo(specA.Start, 1e-9), $"A start {curve.GetEndPoint(0)} != {specA.Start}");
+        AssertTrue(curve.GetEndPoint(1).IsAlmostEqualTo(specA.End, 1e-9), $"A end {curve.GetEndPoint(1)} != {specA.End}");
+    }
+
+    [LiveTest]
+    public static void Restore_NothingToDo_ReturnsZero(Document doc)
+    {
+        var pipes = Network(doc);
+        JoinAll(doc, pipes, null);
+        var before = pipes.Select(p => (CurveOf(p).GetEndPoint(0), CurveOf(p).GetEndPoint(1))).ToList();
+
+        int restored = PipeJoiner.RestoreTrimmedFreeEnds(pipes, doc.Application.VertexTolerance);
+        doc.Regenerate();
+
+        AssertTrue(restored == 0, $"expected 0 restored pipes, got {restored}");
+        for (int i = 0; i < pipes.Count; i++)
+            AssertTrue(CurveOf(pipes[i]).GetEndPoint(0).IsAlmostEqualTo(before[i].Item1, 1e-12) &&
+                       CurveOf(pipes[i]).GetEndPoint(1).IsAlmostEqualTo(before[i].Item2, 1e-12),
+                $"pipe {i} curve changed");
+    }
+
+    [LiveTest]
+    public static void Restore_OneEndConnected_KeepsOtherFitting(Document doc)
+    {
+        // U shape: L (up +Y) — M (along +X) — R (down -Y); M has an elbow at each end.
+        var type = PipeTypeNamed(doc, "Default").Id;
+        var p0 = Mm(0, 0, Z); var p1 = Mm(0, 3000, Z); var p2 = Mm(3000, 3000, Z); var p3 = Mm(3000, 0, Z);
+        var left = PipeFactory.Create(doc, Spec(doc, p0, p1, 50, type));
+        var specM = Spec(doc, p1, p2, 50, type);
+        var middle = PipeFactory.Create(doc, specM);
+        var right = PipeFactory.Create(doc, Spec(doc, p2, p3, 50, type));
+        doc.Regenerate();
+        doc.Create.NewElbowFitting(ConnectorNear(left, p1), ConnectorNear(middle, p1));
+        var kept = doc.Create.NewElbowFitting(ConnectorNear(middle, p2), ConnectorNear(right, p2));
+        doc.Regenerate();
+        var keptOrigin = ((LocationPoint)kept.Location).Point;
+
+        FittingChain.DeleteAt(middle, 0);
+        doc.Regenerate();
+        AssertTrue(!FittingChain.EndConnector(middle, 0).Origin.IsAlmostEqualTo(p1, 1e-6), "setup: M start should be trimmed");
+
+        int restored = PipeJoiner.RestoreTrimmedFreeEnds(new[] { left, middle, right }, doc.Application.VertexTolerance);
+        doc.Regenerate();
+
+        AssertTrue(restored == 2, $"expected 2 restored pipes (L end and M start), got {restored}");
+        AssertTrue(kept.IsValidObject, "the remaining elbow should still exist");
+        AssertTrue(FittingChain.At(middle, 1).Any(f => f.Id == kept.Id), "M end 1 should still connect to the remaining elbow");
+        AssertTrue(((LocationPoint)kept.Location).Point.IsAlmostEqualTo(keptOrigin, 1e-9), "the remaining elbow should not move");
+        AssertTrue(CurveOf(middle).GetEndPoint(0).IsAlmostEqualTo(p1, 1e-9), $"M start {CurveOf(middle).GetEndPoint(0)} != source {p1}");
+        AssertTrue(FittingChain.EndConnector(middle, 1).IsConnected, "M end 1 stays connected");
+    }
+
+    // ---- helpers ----
+
+    /// <summary>Restore → Regenerate → CollectEnds → Classify → Join per joint (the component's contract).</summary>
+    private static (IReadOnlyList<Joint> Joints, List<JoinResult> Results) JoinAll(
+        Document doc, IReadOnlyList<Pipe> pipes, FamilyInstance?[]? previous)
+    {
+        PipeJoiner.RestoreTrimmedFreeEnds(pipes, doc.Application.VertexTolerance);
+        doc.Regenerate();
+        var joints = JointClassifier.Classify(PipeJoiner.CollectEnds(pipes), 1 / MmPerFoot, 1e-3);
+        var results = new List<JoinResult>();
+        for (int i = 0; i < joints.Count; i++)
+        {
+            var prev = previous is not null && i < previous.Length ? previous[i] : null;
+            results.Add(PipeJoiner.Join(doc, joints[i], pipes, prev));
+        }
+        doc.Regenerate();
+        return (joints, results);
+    }
+
+    private static List<Pipe> Network(Document doc)
+    {
+        var pipes = NetworkSpecs(doc, BranchXs, PipeTypeNamed(doc, "Default").Id)
+            .Select(s => PipeFactory.Create(doc, s)).ToList();
+        doc.Regenerate();
+        return pipes;
+    }
+
+    /// <summary>Main parts (one more than branches), then branches, then riser and the 50 mm pipe after the transition.</summary>
+    private static List<PipeSpec> NetworkSpecs(Document doc, double[] branchXs, ElementId pipeTypeId)
+    {
+        var specs = new List<PipeSpec>();
+        var xs = new[] { 0.0 }.Concat(branchXs).Concat(new[] { 8000.0 }).ToArray();
+        for (int i = 0; i + 1 < xs.Length; i++)
+            specs.Add(Spec(doc, Mm(xs[i], 0, Z), Mm(xs[i + 1], 0, Z), 100, pipeTypeId));
+        foreach (var x in branchXs)
+            specs.Add(Spec(doc, Mm(x, 0, Z), Mm(x, 0, Z - 1500), 50, pipeTypeId));
+        specs.Add(Spec(doc, Mm(8000, 0, Z), Mm(8000, 2000, Z), 100, pipeTypeId));
+        specs.Add(Spec(doc, Mm(8000, 2000, Z), Mm(8000, 4000, Z), 50, pipeTypeId));
+        return specs;
+    }
+
+    private static PipeSpec Spec(Document doc, XYZ start, XYZ end, double diameterMm, ElementId pipeTypeId)
+    {
+        return new PipeSpec(SystemNamed(doc, "Domestic Cold Water").Id, pipeTypeId, AnyLevel(doc).Id,
+            start, end, diameterMm / MmPerFoot);
+    }
+
+    /// <summary>Two 3000 mm, 50 mm pipes meeting at a right angle at (3000, 0), joined by an elbow.</summary>
+    private static (Pipe A, PipeSpec SpecA, Pipe B, PipeSpec SpecB, FamilyInstance Elbow) ElbowPair(Document doc, ElementId type)
+    {
+        var corner = Mm(3000, 0, Z);
+        var specA = Spec(doc, Mm(0, 0, Z), corner, 50, type);
+        var specB = Spec(doc, corner, Mm(3000, 3000, Z), 50, type);
+        var a = PipeFactory.Create(doc, specA);
+        var b = PipeFactory.Create(doc, specB);
+        doc.Regenerate();
+        var elbow = doc.Create.NewElbowFitting(ConnectorNear(a, corner), ConnectorNear(b, corner));
+        doc.Regenerate();
+        return (a, specA, b, specB, elbow);
+    }
+
+    /// <summary>A duplicate of 'Default' with every Elbows rule removed (rolled back with the test).</summary>
+    private static PipeType TypeWithoutElbows(Document doc)
+    {
+        var type = (PipeType)PipeTypeNamed(doc, "Default").Duplicate("DID test no elbow " + Guid.NewGuid().ToString("N"));
+        var manager = type.RoutingPreferenceManager;
+        while (manager.GetNumberOfRules(RoutingPreferenceRuleGroupType.Elbows) > 0)
+            manager.RemoveRule(RoutingPreferenceRuleGroupType.Elbows, 0);
+        return type;
+    }
+
+    private static IEnumerable<int> Connected(IReadOnlyList<Joint> joints) =>
+        Enumerable.Range(0, joints.Count).Where(i => joints[i].Kind is not (JointKind.OpenEnd or JointKind.Unsupported));
+
+    private static void AssertAllEndsConnected(IReadOnlyList<Joint> joints, IReadOnlyList<Pipe> pipes)
+    {
+        foreach (var i in Connected(joints))
+            foreach (var end in joints[i].Ends)
+                AssertTrue(FittingChain.EndConnector(pipes[end.PipeIndex], end.EndIndex).IsConnected,
+                    $"{joints[i].Kind} {i}: pipe {end.PipeIndex} end {end.EndIndex} is not connected");
+    }
+
+    private static int FittingCount(Document doc)
+    {
+        return new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_PipeFitting)
+            .WhereElementIsNotElementType().GetElementCount();
+    }
+
+    private static string Ids(IEnumerable<ElementId> ids) => string.Join(", ", ids.Select(i => i.Value));
+
+    private static Curve CurveOf(Pipe pipe) => ((LocationCurve)pipe.Location).Curve;
+}
