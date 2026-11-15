@@ -55,6 +55,22 @@ public static class Fixtures
         return new XYZ(x / MmPerFoot, y / MmPerFoot, z / MmPerFoot);
     }
 
+    /// <summary>Axis-aligned rectangle loop (mm) on the horizontal plane Z = zFeet, counter-clockwise.</summary>
+    public static CurveLoop RectangleMm(double xMm, double yMm, double widthMm, double depthMm, double zFeet)
+    {
+        var lift = new XYZ(0, 0, zFeet);
+        var p0 = Mm(xMm, yMm, 0) + lift;
+        var p1 = Mm(xMm + widthMm, yMm, 0) + lift;
+        var p2 = Mm(xMm + widthMm, yMm + depthMm, 0) + lift;
+        var p3 = Mm(xMm, yMm + depthMm, 0) + lift;
+        var loop = new CurveLoop();
+        loop.Append(Line.CreateBound(p0, p1));
+        loop.Append(Line.CreateBound(p1, p2));
+        loop.Append(Line.CreateBound(p2, p3));
+        loop.Append(Line.CreateBound(p3, p0));
+        return loop;
+    }
+
     public static void AssertTrue(bool condition, string message)
     {
         if (!condition) throw new LiveAssertException(message);

@@ -93,7 +93,10 @@ Grasshopper.Kernel.GH_Component
 3. Lantai yang dibuat tanpa slope arrow **tidak bisa diberi arrow belakangan** lewat API; harus dibuat ulang [S].
 4. Mengubah profil lantai yang ada berarti mengedit sketch. RIR punya `Types.Sketch.SetProfile`, tetapi `internal` [S].
 5. Kemiringan banyak arah (ke floor drain) bukan slope arrow, melainkan `SlabShapeEditor` — fitur berbeda dengan aturan berbeda.
-6. `FLOOR_HEIGHTABOVELEVEL_PARAM` adalah offset dari level; setel setelah lantai dibuat [S].
+6. `FLOOR_HEIGHTABOVELEVEL_PARAM` adalah offset dari level; setel setelah lantai dibuat [S]. Offset 300 mm menaikkan Z minimum lantai miring tepat 300 mm [U].
+7. Pembaruan kemiringan lewat elemen arrow pada sketch (`SetGeometryCurve` + `SPECIFY_SLOPE_OR_OFFSET = 1` + `ROOF_SLOPE`) bekerja **tanpa** membuka `SketchEditScope`; selisih Z muka atas berubah dari 5° ke 10° setelah `Regenerate` [U].
+8. Di Revit 2026 lantai **tidak punya** parameter `STRUCTURAL_ANALYTICAL_MODEL` (`get_Parameter` mengembalikan `null`; model analitis terpisah sejak 2023). Selalu periksa `null` sebelum menyetelnya [U].
+9. `Floor.SpanDirectionAngle` bisa disetel pada lantai non-struktural (diuji dengan tipe metal deck) [U]. `Floor.Create` dengan slope `0` dan arrow menghasilkan lantai datar (bentang Z muka atas < 0,01 mm) [U].
 
 ### Pipa dan fitting
 
