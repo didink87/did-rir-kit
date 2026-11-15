@@ -12,6 +12,7 @@ using Rhino.Geometry;
 using RhinoInside.Revit.Convert.Geometry;
 using RhinoInside.Revit.External.DB.Extensions;
 using RhinoInside.Revit.GH.Components;
+using RhinoInside.Revit.GH.Exceptions;
 using ARDB = Autodesk.Revit.DB;
 using GhInputs = DID.RirKit.GH.Support.Inputs;
 using RirParams = RhinoInside.Revit.GH.Parameters;
@@ -168,7 +169,7 @@ public class AddSlopedFloor : ElementTrackerComponent
                     if (loop is null) return null!;
 
                     if (!IsValidLoop(loop, vertexTol, shortTol, out var loopPlane))
-                        throw new ArgumentException(BoundaryError, "Boundary");
+                        throw new RuntimeException(BoundaryError);
 
                     if (index == 0)
                         plane = loopPlane;
@@ -177,7 +178,7 @@ public class AddSlopedFloor : ElementTrackerComponent
                         loopPlane.Normal.IsParallelTo(plane.Normal, Tolerances.Angle) == 0 ||
                         Math.Abs(plane.DistanceTo(loop.PointAtStart)) > vertexTol
                     )
-                        throw new ArgumentException(BoundaryError, "Boundary");
+                        throw new RuntimeException(BoundaryError);
 
                     boundary[index] = loop.Simplify(CurveSimplifyOptions.All & ~CurveSimplifyOptions.Merge, vertexTol, Tolerances.Angle) ?? loop;
                 }
@@ -192,9 +193,9 @@ public class AddSlopedFloor : ElementTrackerComponent
                 if (!RirParams.ElementType.GetDataOrDefault(this, DA, "Type", out RirTypes.HostObjectType type, doc, ARDB.ElementTypeGroup.FloorType)) return null!;
 
                 if (type.Value is not ARDB.FloorType floorType)
-                    throw new ArgumentException($"Type '{type.Nomen}' is not a valid floor type.", "Type");
+                    throw new RuntimeException($"Type '{type.Nomen}' is not a valid floor type.");
                 if (floorType.IsFoundationSlab)
-                    throw new ArgumentException($"'{floorType.Name}' is a foundation slab type. Use 'Add Foundation (Slab)' instead.", "Type");
+                    throw new RuntimeException($"'{floorType.Name}' is a foundation slab type. Use 'Add Foundation (Slab)' instead.");
 
                 // Level, nearest to the lowest boundary point (elevation in Rhino model units)
                 if (!RirParams.Level.GetDataOrDefault(this, DA, "Level", out RirTypes.Level level, doc, bbox.Min.Z)) return null!;
@@ -220,7 +221,7 @@ public class AddSlopedFloor : ElementTrackerComponent
                     var across = SlopeMath.ArrowAcross(SampleVertices(boundary[0]), plane.Normal.ToVec3(), Tolerances.Angle);
                     arrow = new Line(across.A.ToPoint3d(), across.B.ToPoint3d());
                     if (!arrow.IsValid || PlanLength(arrow) < shortTol)
-                        throw new ArgumentException(BoundaryError, "Boundary");
+                        throw new RuntimeException(BoundaryError);
                 }
 
                 // Revit keeps the slope as rise over run.
@@ -233,7 +234,7 @@ public class AddSlopedFloor : ElementTrackerComponent
                 var horizontal = new Plane(new Point3d(0.0, 0.0, refZ), Vector3d.ZAxis);
                 var plan = new List<Curve>(boundary.Count);
                 foreach (var loop in boundary)
-                    plan.Add(Curve.ProjectToPlane(loop, horizontal) ?? throw new ArgumentException(BoundaryError, "Boundary"));
+                    plan.Add(Curve.ProjectToPlane(loop, horizontal) ?? throw new RuntimeException(BoundaryError));
 
                 var planArrow = new Line
                 (
