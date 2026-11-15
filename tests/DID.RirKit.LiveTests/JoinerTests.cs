@@ -71,7 +71,6 @@ public static class JoinerTests
                 {
                     var problems = RerunProblems(doc, type, big, small, out var line);
                     lines.Add(line);
-                    if (problems is null) continue; // skipped: the first join itself failed
                     tested++;
                     if (problems.Count > 0) failures.Add($"'{type.Name}': {string.Join("; ", problems)}");
                 }
@@ -91,12 +90,13 @@ public static class JoinerTests
         {
             LastAllPipeTypesSummary = string.Join(Environment.NewLine, lines);
         }
+        var skipped = string.Join(" | ", lines.Where(l => l.StartsWith("SKIP")));
         AssertTrue(tested > 0, "no pipe type could be tested: " + string.Join(" | ", lines));
-        AssertTrue(failures.Count == 0, "rerun changed fittings: " + string.Join(" | ", failures));
+        AssertTrue(failures.Count == 0, "rerun failed: " + string.Join(" | ", failures) + " || skipped: " + skipped);
     }
 
-    /// <summary>Null when the first join failed (type skipped); otherwise the rerun problems (empty = OK).</summary>
-    private static List<string>? RerunProblems(Document doc, PipeType type, double big, double small, out string line)
+    /// <summary>The problems of one type (empty = OK). A type that passed preflight must also join the first time.</summary>
+    private static List<string> RerunProblems(Document doc, PipeType type, double big, double small, out string line)
     {
         var pipes = SmallNetworkSpecs(doc, type.Id, big, small).Select(s => PipeFactory.Create(doc, s)).ToList();
         doc.Regenerate();
@@ -104,8 +104,8 @@ public static class JoinerTests
         try { first = JoinAll(doc, pipes, null).Results; }
         catch (Exception ex)
         {
-            line = $"SKIP '{type.Name}': first join failed: {ex.GetType().Name}: {ex.Message}";
-            return null;
+            line = $"FAIL '{type.Name}': first join failed: {ex.GetType().Name}: {ex.Message}";
+            return new List<string> { $"first join failed: {ex.GetType().Name}: {ex.Message}" };
         }
 
         int count = FittingCount(doc);
@@ -122,6 +122,64 @@ public static class JoinerTests
         line = $"{(problems.Count == 0 ? "OK" : "FAIL")} '{type.Name}' {big}/{small} mm: {JointClassifier.Summarize(joints)}, {count} fittings" +
                (problems.Count == 0 ? "" : " — " + string.Join("; ", problems));
         return problems;
+    }
+
+    [LiveTest]
+    public static void Joiner_TeeWithFreedBranch_IsRebuiltAsStraightJoint(Document doc)
+    {
+        FreedBranchRejoin(doc, 100);
+    }
+
+    [LiveTest]
+    public static void Joiner_ReducingTeeWithFreedBranch_NoOrphanReducer(Document doc)
+    {
+        FreedBranchRejoin(doc, 50);
+    }
+
+    /// <summary>
+    /// Tee from two 100 mm mains and a branch of <paramref name="branchMm"/>; the branch pipe is deleted and the
+    /// two mains are joined again with the old tee as previous. The tee (and any reducer) must go and one
+    /// fully connected union must join the mains.
+    /// </summary>
+    private static void FreedBranchRejoin(Document doc, double branchMm)
+    {
+        int before = FittingCount(doc);
+        var type = PipeTypeNamed(doc, "Default").Id;
+        var node = Mm(3000, 0, Z);
+        var main1 = PipeFactory.Create(doc, Spec(doc, Mm(0, 0, Z), node, 100, type));
+        var main2 = PipeFactory.Create(doc, Spec(doc, node, Mm(6000, 0, Z), 100, type));
+        var branch = PipeFactory.Create(doc, Spec(doc, node, Mm(3000, 3000, Z), branchMm, type));
+        doc.Regenerate();
+        var (_, first) = JoinAll(doc, new[] { main1, main2, branch }, null);
+        var tee = first.Single(r => r.Fitting is not null).Fitting!;
+        var teeId = tee.Id;
+        int expectedSetup = branchMm < 100 ? 2 : 1;
+        AssertTrue(FittingCount(doc) == before + expectedSetup, $"setup: expected {expectedSetup} fitting(s), found {FittingCount(doc) - before}");
+
+        doc.Delete(branch.Id);
+        doc.Regenerate();
+        AssertTrue(tee.IsValidObject, "setup: the tee survives deleting the branch pipe");
+
+        var pipes = new[] { main1, main2 };
+        PipeJoiner.RestoreTrimmedFreeEnds(pipes, doc.Application.VertexTolerance);
+        doc.Regenerate();
+        var joints = JointClassifier.Classify(PipeJoiner.CollectEnds(pipes), 1 / MmPerFoot, 1e-3);
+        var previous = joints.Select(j => j.Kind == JointKind.OpenEnd ? null : tee).ToArray();
+        var results = joints.Select((j, i) => PipeJoiner.Join(doc, j, pipes, previous[i])).ToList();
+        doc.Regenerate();
+
+        var k = Connected(joints).Single();
+        AssertTrue(joints[k].Kind == JointKind.Union, $"expected a Union joint, got {joints[k].Kind}");
+        AssertTrue(!results[k].Reused, $"the tee with a free branch must not be reused: {results[k].Detail}");
+        AssertTrue(!tee.IsValidObject || doc.GetElement(teeId) is null, "the old tee should be deleted");
+        var fitting = results[k].Fitting;
+        AssertTrue(fitting is not null && fitting.Id != teeId, "a new fitting joins the mains");
+        AssertTrue(fitting!.MEPModel.ConnectorManager.Connectors.Cast<Connector>()
+                .Where(c => (c.ConnectorType & ConnectorType.Physical) != 0).All(c => c.IsConnected),
+            "every physical connector of the new fitting is connected");
+        AssertAllEndsConnected(joints, pipes);
+        AssertTrue(FittingCount(doc) == before + 1,
+            $"exactly one fitting should remain (no orphan tee or reducer), found {FittingCount(doc) - before}");
     }
 
     [LiveTest]

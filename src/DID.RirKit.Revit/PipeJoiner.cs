@@ -45,13 +45,16 @@ public static class PipeJoiner
 
     /// <summary>
     /// The main fitting that already connects exactly the joint's ends (directly or through reducers):
-    /// every joint end is connected, all ends reach the same fitting chain, and the chain's connections
-    /// to non-chain elements are exactly these ends (unconnected spare connectors are allowed: vendor
-    /// families such as RUCIKA 'ELBOW AW' carry a third, unused connector). Null otherwise.
+    /// every joint end is connected, all ends reach the same fitting chain, every connector of the chain
+    /// is connected or is a spare, and the chain's connections to non-chain elements are exactly these
+    /// ends. Null otherwise. A spare is an unconnected connector with the same origin and direction as a
+    /// connected connector of the same fitting (vendor families such as RUCIKA 'ELBOW AW' carry one); any
+    /// other free connector (a tee's freed branch, a reducer's freed side) rejects the chain.
     /// The main fitting is chosen structurally, so families with an unexpected PartType (Wye, vendor
     /// content) are still found: among the chain members that connect a joint end directly, the one
     /// whose PartType matches the joint kind, then the one with the most connected physical connectors,
-    /// then the lowest ElementId. The same chain therefore always yields the same element.
+    /// then one that is not a straight two-way adapter (a reducer), then the lowest ElementId. The same
+    /// chain therefore always yields the same element.
     /// </summary>
     public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<Pipe> pipes)
     {
@@ -66,13 +69,34 @@ public static class PipeJoiner
             .Where(f => ConnectedPhysical(f).Any(c => c.AllRefs.Cast<Connector>().Any(r => endKeys.Contains(Key(r)))))
             .OrderBy(f => PartType(f) == partType ? 0 : 1)
             .ThenByDescending(f => ConnectedPhysical(f).Count())
+            .ThenBy(f => IsStraightAdapter(f) ? 1 : 0)
             .ThenBy(f => f.Id.Value)
             .FirstOrDefault();
     }
 
-    private static IEnumerable<Connector> ConnectedPhysical(FamilyInstance fitting) =>
-        fitting.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>().Where(c => IsPhysical(c) && c.IsConnected)
+    private static IEnumerable<Connector> PhysicalConnectors(FamilyInstance fitting) =>
+        fitting.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>().Where(IsPhysical)
         ?? Enumerable.Empty<Connector>();
+
+    private static IEnumerable<Connector> ConnectedPhysical(FamilyInstance fitting) =>
+        PhysicalConnectors(fitting).Where(c => c.IsConnected);
+
+    // Same position (feet) and direction as a connected connector of the same fitting: an unused duplicate.
+    private const double SpareTolerance = 1e-6;
+
+    private static bool IsSpare(Connector free, FamilyInstance fitting) =>
+        PhysicalConnectors(fitting).Any(c =>
+            c.Id != free.Id && c.IsConnected &&
+            c.Origin.DistanceTo(free.Origin) <= SpareTolerance &&
+            c.CoordinateSystem.BasisZ.IsAlmostEqualTo(free.CoordinateSystem.BasisZ, SpareTolerance));
+
+    // Exactly two connected connectors facing opposite ways: a reducer or coupling, never an elbow or tee.
+    private static bool IsStraightAdapter(FamilyInstance fitting)
+    {
+        var connected = ConnectedPhysical(fitting).ToList();
+        return connected.Count == 2 &&
+               connected[0].CoordinateSystem.BasisZ.DotProduct(connected[1].CoordinateSystem.BasisZ) <= -1 + SpareTolerance;
+    }
 
     /// <summary>
     /// OpenEnd/Unsupported: no fitting, Detail explains. A valid <paramref name="previous"/> that is the
@@ -173,8 +197,12 @@ public static class PipeJoiner
             if (connectors is null) return null;
             foreach (Connector fc in connectors)
             {
-                // A spare, unconnected connector is fine; missing joint ends are caught by `reached` below.
-                if (!IsPhysical(fc) || !fc.IsConnected) continue;
+                if (!IsPhysical(fc)) continue;
+                if (!fc.IsConnected)
+                {
+                    if (IsSpare(fc, fitting)) continue;
+                    return null; // a free arm: this fitting belongs to a different joint shape
+                }
                 foreach (Connector other in fc.AllRefs)
                 {
                     if (!IsPhysical(other) || chainIds.Contains(other.Owner.Id)) continue;
