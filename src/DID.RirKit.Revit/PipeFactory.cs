@@ -24,6 +24,10 @@ public static class PipeFactory
     // Two sizes in a segment table are millimetres apart; this only absorbs mm/ft round-off.
     private const double SizeTableTolerance = 1e-6;
 
+    // Revit stores RBS_PIPE_DIAMETER_PARAM exactly as set, also for sizes not in the segment table
+    // (55 mm reads back 55 mm, verified live), so a round-off tolerance is enough.
+    private const double DiameterTolerance = 1e-6;
+
     /// <summary>Pipe.Create, then the diameter (when given), then the source line.</summary>
     public static Pipe Create(Document doc, PipeSpec spec)
     {
@@ -84,7 +88,7 @@ public static class PipeFactory
         if (IdOf(pipe, BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM) != spec.SystemTypeId) return false;
         if (IdOf(pipe, BuiltInParameter.RBS_START_LEVEL_PARAM) != spec.LevelId) return false;
         if (spec.Diameter is double diameter &&
-            Math.Abs(pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() - diameter) > tol)
+            Math.Abs(pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() - diameter) > DiameterTolerance)
             return false;
         return true;
     }

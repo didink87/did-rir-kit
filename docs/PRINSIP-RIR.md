@@ -112,7 +112,8 @@ Grasshopper.Kernel.GH_Component
    - `Entity.Set`/`Get<XYZ>` **wajib** memberi satuan yang cocok (`UnitTypeId.Feet`); tanpa satuan melempar `ArgumentException: The unit unitTypeId is not compatible with the field description`.
    - `Schema` bukan bagian dari transaksi: dibuat di dalam `SubTransaction` lalu di-rollback, `Schema.Lookup(guid)` tetap menemukannya di sesi Revit itu (data entity pada elemen tetap ikut ter-rollback). Karena itu selalu `Schema.Lookup` dulu sebelum `SchemaBuilder`.
 9. Rantai fitting di ujung pipa ditemukan lewat `Connector.AllRefs` dari connector ujung, hanya connector fisik yang pemiliknya `OST_PipeFitting`, berhenti di pipa. Tee 100/100/50 mm memberi rantai 2 fitting (reducer + tee); menghapus keduanya mengembalikan jumlah fitting ke semula [U].
-10. Pipa yang sudah dipangkas elbow tidak berubah sama sekali bila pembaruan dilewati karena sumbernya sama: Id elbow tetap valid dan panjang terpangkas tetap [U].
+10. `RBS_PIPE_DIAMETER_PARAM` menyimpan nilai **persis seperti disetel**, juga untuk ukuran di luar tabel ukuran segmen: 55, 52, 70, 50,3 mm pada pipe type `Default` terbaca kembali sama (sebelum dan sesudah `Regenerate`); Revit tidak membulatkan ke ukuran tabel. Outer diameter pipa off-table = diameter nominal [U]. Perbandingan diameter untuk idempotensi cukup dengan toleransi pembulatan.
+11. Pipa yang sudah dipangkas elbow tidak berubah sama sekali bila pembaruan dilewati karena sumbernya sama: Id elbow tetap valid dan panjang terpangkas tetap [U].
 
 ### Umum
 

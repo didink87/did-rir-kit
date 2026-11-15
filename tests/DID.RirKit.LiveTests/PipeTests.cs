@@ -93,6 +93,23 @@ public static class PipeTests
     }
 
     [LiveTest]
+    public static void Pipe_Update_OffTableDiameter_Unchanged(Document doc)
+    {
+        // 55 mm is not in the size table of 'Default'; the plan warns but still creates the pipe.
+        var spec = Spec(doc, Mm(0, 0, Z), Mm(3000, 0, Z), 55);
+        var pipe = PipeFactory.Create(doc, spec);
+        doc.Regenerate();
+        AssertNear(55, DiameterMm(pipe), 0.01, "off-table diameter read back (mm)");
+
+        var change = PipeFactory.Update(pipe, spec, doc.Application.VertexTolerance);
+        AssertTrue(change == PipeChange.Unchanged, $"expected Unchanged, got {change}");
+
+        var resized = PipeFactory.Update(pipe, spec with { Diameter = 80 / MmPerFoot }, doc.Application.VertexTolerance);
+        AssertTrue(resized == PipeChange.Updated, $"55 -> 80 mm: expected Updated, got {resized}");
+        AssertNear(80, DiameterMm(pipe), 0.01, "diameter after 55 -> 80 (mm)");
+    }
+
+    [LiveTest]
     public static void FittingChain_ReducingTee_FindsBothFittings(Document doc)
     {
         var (_, _, branch, created) = ReducingTee(doc);
