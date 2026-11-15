@@ -9,10 +9,10 @@ public static class SegmentSplitter
     /// <summary>
     /// result[i] = pieces of segments[i], ordered A→B. A cut point is the projection onto segment i of an
     /// endpoint of ANOTHER segment that lies within <paramref name="tolerance"/> of segment i and more than
-    /// <paramref name="minLength"/> from both ends of segment i. Cut points closer together than
-    /// <paramref name="minLength"/> are merged into their average, so no piece is shorter than
-    /// <paramref name="minLength"/>; a segment that is itself shorter than <paramref name="minLength"/>
-    /// yields no pieces. Crossings without a touching endpoint are not split.
+    /// <paramref name="minLength"/> from both ends of segment i. Cut points within <paramref name="tolerance"/>
+    /// of each other (the same junction) are merged into their average. Pieces shorter than
+    /// <paramref name="minLength"/> are dropped (so a segment shorter than <paramref name="minLength"/> yields
+    /// no pieces). Crossings without a touching endpoint are not split.
     /// </summary>
     public static IReadOnlyList<IReadOnlyList<Segment3>> SplitAtTouchingEndpoints(
         IReadOnlyList<Segment3> segments, double tolerance, double minLength)
@@ -43,14 +43,14 @@ public static class SegmentSplitter
         }
         cuts.Sort();
 
-        // Chain cut points whose neighbour gap is below minLength into one group and cut at the group's
-        // average. Groups are then >= minLength apart and every cut is > minLength from both ends, so no
-        // piece is shorter than minLength and the pieces stay contiguous.
+        // Cuts within tolerance of the group's first cut are the same junction: they are all pairwise within
+        // tolerance, so their average stays within tolerance of every cut it replaces (no chain drift).
+        // Cuts farther apart stay separate; a piece between them shorter than minLength is dropped below.
         var merged = new List<double>();
         for (int k = 0; k < cuts.Count;)
         {
             int start = k++;
-            while (k < cuts.Count && cuts[k] - cuts[k - 1] < minLength) k++;
+            while (k < cuts.Count && cuts[k] - cuts[start] <= tolerance) k++;
             merged.Add(cuts.Skip(start).Take(k - start).Average());
         }
 
@@ -60,7 +60,10 @@ public static class SegmentSplitter
 
         var pieces = new List<Segment3>(points.Count - 1);
         for (int k = 0; k + 1 < points.Count; k++)
-            pieces.Add(new Segment3(points[k], points[k + 1]));
+        {
+            var piece = new Segment3(points[k], points[k + 1]);
+            if (piece.Length >= minLength) pieces.Add(piece);
+        }
         return pieces;
     }
 }
