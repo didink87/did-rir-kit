@@ -49,6 +49,16 @@ public static class Fixtures
             ?? throw new LiveAssertException("fixture: document has no (non-foundation) floor type");
     }
 
+    /// <summary>The end connector of an MEP curve closest to <paramref name="point"/>.</summary>
+    public static Connector ConnectorNear(MEPCurve curve, XYZ point)
+    {
+        return curve.ConnectorManager.Connectors.Cast<Connector>()
+            .Where(c => c.ConnectorType == ConnectorType.End)
+            .OrderBy(c => c.Origin.DistanceTo(point))
+            .FirstOrDefault()
+            ?? throw new LiveAssertException("fixture: MEP curve has no end connector");
+    }
+
     /// <summary>Millimetres to a Revit internal point (feet).</summary>
     public static XYZ Mm(double x, double y, double z)
     {

@@ -107,6 +107,12 @@ Grasshopper.Kernel.GH_Component
 5. Beda diameter pada tee atau elbow otomatis menambah reducer; satu sambungan bisa menghasilkan dua fitting [U].
 6. Connector yang sudah tersambung tidak bisa disambung lagi. Periksa `Connector.IsConnected` dan `AllRefs` sebelum membuat fitting.
 7. System type pipa dibaca/ditulis lewat `RBS_PIPING_SYSTEM_TYPE_PARAM`; diameter lewat `RBS_PIPE_DIAMETER_PARAM` [U].
+8. Extensible Storage untuk sumber pipa (`DID_RirKit_PipeSource`) [U, Revit 2026]:
+   - Field `XYZ` **wajib** diberi spec: `AddSimpleField(nama, typeof(XYZ)).SetSpec(SpecTypeId.Length)`. Tanpa itu `SchemaBuilder.Finish()` melempar `InvalidOperationException: Units are required for field ...`.
+   - `Entity.Set`/`Get<XYZ>` **wajib** memberi satuan yang cocok (`UnitTypeId.Feet`); tanpa satuan melempar `ArgumentException: The unit unitTypeId is not compatible with the field description`.
+   - `Schema` bukan bagian dari transaksi: dibuat di dalam `SubTransaction` lalu di-rollback, `Schema.Lookup(guid)` tetap menemukannya di sesi Revit itu (data entity pada elemen tetap ikut ter-rollback). Karena itu selalu `Schema.Lookup` dulu sebelum `SchemaBuilder`.
+9. Rantai fitting di ujung pipa ditemukan lewat `Connector.AllRefs` dari connector ujung, hanya connector fisik yang pemiliknya `OST_PipeFitting`, berhenti di pipa. Tee 100/100/50 mm memberi rantai 2 fitting (reducer + tee); menghapus keduanya mengembalikan jumlah fitting ke semula [U].
+10. Pipa yang sudah dipangkas elbow tidak berubah sama sekali bila pembaruan dilewati karena sumbernya sama: Id elbow tetap valid dan panjang terpangkas tetap [U].
 
 ### Umum
 
