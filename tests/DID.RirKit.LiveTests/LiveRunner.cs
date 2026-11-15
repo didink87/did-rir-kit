@@ -10,51 +10,72 @@ namespace DID.RirKit.LiveTests;
 /// <summary>
 /// Runs [LiveTest] methods against a live Revit document. Every test runs inside a
 /// SubTransaction that is always rolled back, so nothing is left in the document.
+/// If a rollback fails the run stops, because the document state is no longer trusted.
 /// </summary>
 public static class LiveRunner
 {
     public static string RunAll(Document doc, string filter)
     {
-        var tests = FindTests(filter);
         var lines = new List<string>();
         int pass = 0, fail = 0;
 
-        // The Revit MCP template is already inside a transaction. If not, open one
-        // here purely so SubTransactions are allowed, and roll it back at the end.
-        Transaction? outer = null;
-        if (!doc.IsModifiable)
-        {
-            outer = new Transaction(doc, "DID live tests");
-            outer.Start();
-        }
-
         try
         {
-            foreach (var test in tests)
+            var tests = FindTests(filter);
+
+            // The Revit MCP template is already inside a transaction. If not, open one
+            // here purely so SubTransactions are allowed, and roll it back at the end.
+            Transaction? outer = null;
+            if (!doc.IsModifiable)
             {
-                string? error = RunOne(doc, test);
-                if (error is null)
+                outer = new Transaction(doc, "DID live tests");
+                outer.Start();
+            }
+
+            try
+            {
+                for (int i = 0; i < tests.Count; i++)
                 {
-                    pass++;
-                    lines.Add($"PASS {test.Name}");
-                }
-                else
-                {
+                    var test = tests[i];
+                    var (error, rollbackFailed) = RunOne(doc, test);
+                    if (error is null)
+                    {
+                        pass++;
+                        lines.Add($"PASS {test.Name}");
+                        continue;
+                    }
+
                     fail++;
+                    if (rollbackFailed)
+                    {
+                        int skipped = tests.Count - i - 1;
+                        lines.Add($"FAIL {test.Name}: {error}; run stopped, {skipped} test(s) skipped");
+                        break;
+                    }
                     lines.Add($"FAIL {test.Name}: {error}");
                 }
             }
-        }
-        finally
-        {
-            if (outer is not null)
+            finally
             {
-                if (outer.HasStarted() && !outer.HasEnded()) outer.RollBack();
-                outer.Dispose();
+                if (outer is not null)
+                {
+                    string? outerError = TryRollBack(outer.HasStarted() && !outer.HasEnded(), () => outer.RollBack());
+                    outer.Dispose();
+                    if (outerError is not null)
+                    {
+                        fail++;
+                        lines.Add($"FAIL (outer transaction): {outerError}");
+                    }
+                }
             }
         }
+        catch (Exception ex)
+        {
+            fail++;
+            lines.Add($"FAIL (runner): {Describe(ex)}");
+        }
 
-        lines.Add($"TOTAL {tests.Count} PASS {pass} FAIL {fail}");
+        lines.Add($"TOTAL {pass + fail} PASS {pass} FAIL {fail}");
         return string.Join(Environment.NewLine, lines);
     }
 
@@ -69,31 +90,61 @@ public static class LiveRunner
             .ToList();
     }
 
-    /// <summary>Returns null on success, otherwise the failure message.</summary>
-    private static string? RunOne(Document doc, MethodInfo test)
+    /// <summary>
+    /// Error is null on success, otherwise the failure message. RollbackFailed is true
+    /// when the SubTransaction could not be rolled back (the run must stop).
+    /// </summary>
+    private static (string? Error, bool RollbackFailed) RunOne(Document doc, MethodInfo test)
     {
         var parameters = test.GetParameters();
         if (parameters.Length != 1 || parameters[0].ParameterType != typeof(Document))
-            return "signature must be static void M(Document doc)";
+            return ("signature must be static void M(Document doc)", false);
 
-        using var sub = new SubTransaction(doc);
+        string? testError = null;
+        string? rollbackError = null;
+        var sub = new SubTransaction(doc);
         try
         {
-            sub.Start();
-            test.Invoke(null, new object[] { doc });
-            return null;
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is not null)
-        {
-            return Describe(ex.InnerException);
-        }
-        catch (Exception ex)
-        {
-            return Describe(ex);
+            try
+            {
+                sub.Start();
+                test.Invoke(null, new object[] { doc });
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                testError = Describe(ex.InnerException);
+            }
+            catch (Exception ex)
+            {
+                testError = Describe(ex);
+            }
+            finally
+            {
+                rollbackError = TryRollBack(sub.HasStarted() && !sub.HasEnded(), () => sub.RollBack());
+            }
         }
         finally
         {
-            if (sub.HasStarted() && !sub.HasEnded()) sub.RollBack();
+            try { sub.Dispose(); } catch (Exception ex) { rollbackError ??= "ROLLBACK FAILED (dispose " + Describe(ex) + ")"; }
+        }
+
+        if (rollbackError is not null)
+            return (testError is null ? rollbackError : $"{testError}; {rollbackError}", true);
+        return (testError, false);
+    }
+
+    /// <summary>Rolls back if needed; returns null on success, otherwise a ROLLBACK FAILED message.</summary>
+    private static string? TryRollBack(bool needed, Func<TransactionStatus> rollBack)
+    {
+        if (!needed) return null;
+        try
+        {
+            var status = rollBack();
+            return status == TransactionStatus.RolledBack ? null : $"ROLLBACK FAILED (status {status})";
+        }
+        catch (Exception ex)
+        {
+            return $"ROLLBACK FAILED ({Describe(ex)})";
         }
     }
 
