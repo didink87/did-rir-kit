@@ -39,6 +39,91 @@ public static class JoinerTests
             $"expected {NetworkFittingCount} new fitting instances, found {FittingCount(doc) - before}");
     }
 
+    /// <summary>Per-type outcome of the last Joiner_Rerun_KeepsFittingIds_AllPipeTypes run (read by reflection).</summary>
+    public static string LastAllPipeTypesSummary { get; private set; } = "";
+
+    [LiveTest]
+    public static void Joiner_Rerun_KeepsFittingIds_AllPipeTypes(Document doc)
+    {
+        // Every pipe type that can make an elbow, a tee and a reducer, with the table sizes nearest
+        // 100 mm (big) and 50 mm (small): an elbow (big/big), an equal tee (big/big/big) and a reducing
+        // tee (big/big/small), joined twice.
+        var lines = new List<string>();
+        var failures = new List<string>();
+        int tested = 0;
+        try
+        {
+            foreach (var type in new FilteredElementCollector(doc).OfClass(typeof(PipeType)).Cast<PipeType>()
+                         .OrderBy(t => t.Name, StringComparer.Ordinal).ToList())
+            {
+                var skip = new[] { JointKind.Elbow, JointKind.Tee, JointKind.Transition }
+                    .Select(k => RoutingPreflight.Check(type, k))
+                    .FirstOrDefault(m => m is not null);
+                var sizes = TableSizesMm(type);
+                double big = sizes.OrderBy(d => Math.Abs(d - 100)).FirstOrDefault();
+                double small = sizes.Where(d => d < big).OrderBy(d => Math.Abs(d - 50)).FirstOrDefault();
+                if (skip is null && small <= 0) skip = "no two sizes in the size table";
+                if (skip is not null) { lines.Add($"SKIP '{type.Name}': {skip}"); continue; }
+
+                var sub = new SubTransaction(doc);
+                sub.Start();
+                try
+                {
+                    var problems = RerunProblems(doc, type, big, small, out var line);
+                    lines.Add(line);
+                    if (problems is null) continue; // skipped: the first join itself failed
+                    tested++;
+                    if (problems.Count > 0) failures.Add($"'{type.Name}': {string.Join("; ", problems)}");
+                }
+                finally
+                {
+                    if (sub.HasStarted() && !sub.HasEnded()) sub.RollBack();
+                    sub.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            lines.Add("EXCEPTION " + ex);
+            throw;
+        }
+        finally
+        {
+            LastAllPipeTypesSummary = string.Join(Environment.NewLine, lines);
+        }
+        AssertTrue(tested > 0, "no pipe type could be tested: " + string.Join(" | ", lines));
+        AssertTrue(failures.Count == 0, "rerun changed fittings: " + string.Join(" | ", failures));
+    }
+
+    /// <summary>Null when the first join failed (type skipped); otherwise the rerun problems (empty = OK).</summary>
+    private static List<string>? RerunProblems(Document doc, PipeType type, double big, double small, out string line)
+    {
+        var pipes = SmallNetworkSpecs(doc, type.Id, big, small).Select(s => PipeFactory.Create(doc, s)).ToList();
+        doc.Regenerate();
+        List<JoinResult> first;
+        try { first = JoinAll(doc, pipes, null).Results; }
+        catch (Exception ex)
+        {
+            line = $"SKIP '{type.Name}': first join failed: {ex.GetType().Name}: {ex.Message}";
+            return null;
+        }
+
+        int count = FittingCount(doc);
+        var firstIds = first.Select(r => r.Fitting?.Id.Value).ToList(); // read now: a rerun may delete them
+        var firstDetails = first.Select(r => r.Detail).ToList();
+        var (joints, second) = JoinAll(doc, pipes, first.Select(r => r.Fitting).ToArray());
+        var connected = Connected(joints).ToList();
+        var problems = connected
+            .Where(i => !second[i].Reused || second[i].Fitting?.Id.Value != firstIds[i])
+            .Select(i => $"{firstDetails[i]} -> {second[i].Detail} (reused {second[i].Reused}, {firstIds[i]} -> {second[i].Fitting?.Id.Value})")
+            .ToList();
+        if (connected.Count != 3) problems.Add($"expected 3 connections, got {JointClassifier.Summarize(joints)}");
+        if (FittingCount(doc) != count) problems.Add($"fitting count {count} -> {FittingCount(doc)}");
+        line = $"{(problems.Count == 0 ? "OK" : "FAIL")} '{type.Name}' {big}/{small} mm: {JointClassifier.Summarize(joints)}, {count} fittings" +
+               (problems.Count == 0 ? "" : " — " + string.Join("; ", problems));
+        return problems;
+    }
+
     [LiveTest]
     public static void Joiner_AllJointEndsConnected(Document doc)
     {
@@ -311,6 +396,31 @@ public static class JoinerTests
         specs.Add(Spec(doc, Mm(8000, 0, Z), Mm(8000, 2000, Z), 100, pipeTypeId));
         specs.Add(Spec(doc, Mm(8000, 2000, Z), Mm(8000, 4000, Z), 50, pipeTypeId));
         return specs;
+    }
+
+    /// <summary>Main <paramref name="big"/> mm (0 → 9000 along X, split at 3000 and 6000): equal tee at 3000,
+    /// reducing tee (<paramref name="small"/> mm) at 6000, elbow at 9000.</summary>
+    private static List<PipeSpec> SmallNetworkSpecs(Document doc, ElementId pipeTypeId, double big, double small)
+    {
+        return new List<PipeSpec>
+        {
+            Spec(doc, Mm(0, 0, Z), Mm(3000, 0, Z), big, pipeTypeId),
+            Spec(doc, Mm(3000, 0, Z), Mm(6000, 0, Z), big, pipeTypeId),
+            Spec(doc, Mm(6000, 0, Z), Mm(9000, 0, Z), big, pipeTypeId),
+            Spec(doc, Mm(3000, 0, Z), Mm(3000, 3000, Z), big, pipeTypeId),
+            Spec(doc, Mm(6000, 0, Z), Mm(6000, 3000, Z), small, pipeTypeId),
+            Spec(doc, Mm(9000, 0, Z), Mm(9000, 3000, Z), big, pipeTypeId),
+        };
+    }
+
+    private static List<double> TableSizesMm(PipeType type)
+    {
+        var manager = type.RoutingPreferenceManager;
+        var sizes = new List<double>();
+        for (int i = 0; i < manager.GetNumberOfRules(RoutingPreferenceRuleGroupType.Segments); i++)
+            if (type.Document.GetElement(manager.GetRule(RoutingPreferenceRuleGroupType.Segments, i).MEPPartId) is PipeSegment segment)
+                sizes.AddRange(segment.GetSizes().Select(z => Math.Round(z.NominalDiameter * MmPerFoot, 6)));
+        return sizes.Distinct().ToList();
     }
 
     private static PipeSpec Spec(Document doc, XYZ start, XYZ end, double diameterMm, ElementId pipeTypeId)

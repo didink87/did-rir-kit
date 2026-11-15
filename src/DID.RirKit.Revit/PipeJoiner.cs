@@ -45,18 +45,34 @@ public static class PipeJoiner
 
     /// <summary>
     /// The main fitting that already connects exactly the joint's ends (directly or through reducers):
-    /// every joint end is connected, all ends reach the same fitting chain, every connector of that
-    /// chain is connected, the chain touches no element other than these ends, and one fitting of the
-    /// chain has the joint's part type. Null otherwise.
+    /// every joint end is connected, all ends reach the same fitting chain, and the chain's connections
+    /// to non-chain elements are exactly these ends (unconnected spare connectors are allowed: vendor
+    /// families such as RUCIKA 'ELBOW AW' carry a third, unused connector). Null otherwise.
+    /// The main fitting is chosen structurally, so families with an unexpected PartType (Wye, vendor
+    /// content) are still found: among the chain members that connect a joint end directly, the one
+    /// whose PartType matches the joint kind, then the one with the most connected physical connectors,
+    /// then the lowest ElementId. The same chain therefore always yields the same element.
     /// </summary>
     public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<Pipe> pipes)
     {
         var chain = ExactChain(joint, pipes);
         if (chain is null) return null;
 
+        var endKeys = joint.Ends
+            .Select(e => Key(FittingChain.EndConnector(pipes[e.PipeIndex], e.EndIndex)))
+            .ToHashSet();
         var partType = PartTypeOf(joint.Kind);
-        return chain.Where(f => PartType(f) == partType).OrderBy(f => f.Id.Value).FirstOrDefault();
+        return chain
+            .Where(f => ConnectedPhysical(f).Any(c => c.AllRefs.Cast<Connector>().Any(r => endKeys.Contains(Key(r)))))
+            .OrderBy(f => PartType(f) == partType ? 0 : 1)
+            .ThenByDescending(f => ConnectedPhysical(f).Count())
+            .ThenBy(f => f.Id.Value)
+            .FirstOrDefault();
     }
+
+    private static IEnumerable<Connector> ConnectedPhysical(FamilyInstance fitting) =>
+        fitting.MEPModel?.ConnectorManager?.Connectors.Cast<Connector>().Where(c => IsPhysical(c) && c.IsConnected)
+        ?? Enumerable.Empty<Connector>();
 
     /// <summary>
     /// OpenEnd/Unsupported: no fitting, Detail explains. A valid <paramref name="previous"/> that is the
@@ -157,8 +173,8 @@ public static class PipeJoiner
             if (connectors is null) return null;
             foreach (Connector fc in connectors)
             {
-                if (!IsPhysical(fc)) continue;
-                if (!fc.IsConnected) return null;
+                // A spare, unconnected connector is fine; missing joint ends are caught by `reached` below.
+                if (!IsPhysical(fc) || !fc.IsConnected) continue;
                 foreach (Connector other in fc.AllRefs)
                 {
                     if (!IsPhysical(other) || chainIds.Contains(other.Owner.Id)) continue;
