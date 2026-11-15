@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Live tests run inside the running Revit through Revit MCP (see tests/live/README.md).
+    Core and Revit sources are compiled in directly (no ProjectReference) so the build
+    produces ONE dll that can be loaded with Assembly.Load(byte[]) without restarting Revit.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>DID.RirKit.LiveTests</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\DID.RirKit.Core\**\*.cs"
+             Exclude="..\..\src\DID.RirKit.Core\bin\**;..\..\src\DID.RirKit.Core\obj\**"
+             Link="Linked\Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\DID.RirKit.Revit\**\*.cs"
+             Exclude="..\..\src\DID.RirKit.Revit\bin\**;..\..\src\DID.RirKit.Revit\obj\**"
+             Link="Linked\Revit\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>C:\Program Files\Autodesk\Revit 2026\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
