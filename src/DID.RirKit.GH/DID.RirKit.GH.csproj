@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <TargetExt>.gha</TargetExt>
+    <AssemblyName>DID.RirKit</AssemblyName>
+    <RootNamespace>DID.RirKit.GH</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="RhinoCommon">
+      <HintPath>C:\Program Files\Rhino 8\System\RhinoCommon.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Grasshopper">
+      <HintPath>C:\Program Files\Rhino 8\Plug-ins\Grasshopper\Grasshopper.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GH_IO">
+      <HintPath>C:\Program Files\Rhino 8\Plug-ins\Grasshopper\GH_IO.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPI">
+      <HintPath>C:\Program Files\Autodesk\Revit 2026\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>C:\Program Files\Autodesk\Revit 2026\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RhinoInside.Revit">
+      <HintPath>C:\ProgramData\Autodesk\Revit\Addins\2026\RhinoInside.Revit\R8\RhinoInside.Revit.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RhinoInside.Revit.External">
+      <HintPath>C:\ProgramData\Autodesk\Revit\Addins\2026\RhinoInside.Revit\R8\RhinoInside.Revit.External.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RhinoInside.Revit.GH">
+      <HintPath>C:\ProgramData\Autodesk\Revit\Addins\2026\RhinoInside.Revit\R8\RhinoInside.Revit.GH.gha</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DID.RirKit.Core\DID.RirKit.Core.csproj" />
+    <ProjectReference Include="..\DID.RirKit.Revit\DID.RirKit.Revit.csproj" />
+  </ItemGroup>
+
+</Project>
