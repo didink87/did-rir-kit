@@ -14,10 +14,11 @@ public static class SlopedRailingTests
     private const double Mm = 304.8;
     private const double Tol = 20;
 
+    // Points are level-relative; Spec adds the level's elevation to Z.
     private static XYZ P(double x, double y, double z) => new(x / Mm, y / Mm, z / Mm);
 
     private static SlopedRailingSpec Spec(Document doc, Level level, IReadOnlyList<XYZ> pts, bool closed, string sig = "t") =>
-        new(pts, closed, 100 / Mm, RailingTypeNamed(doc, "1100mm").Id,
+        new(pts.Select(p => new XYZ(p.X, p.Y, p.Z + level.Elevation)).ToList(), closed, 100 / Mm, RailingTypeNamed(doc, "1100mm").Id,
             SlopedRailingFactory.ThinnestFloorTypeId(doc), level.Id, sig);
 
     // Height of the same railing type created flat.
@@ -224,6 +225,8 @@ public static class SlopedRailingTests
     [LiveTest]
     public static void EnsureHostType_CreatesOnce(Document doc)
     {
+        foreach (var oldId in new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Where(t => t.Name == SlopedRailingFactory.HostTypeName).Select(t => t.Id).ToList()) doc.Delete(oldId);
+        foreach (var oldId in new FilteredElementCollector(doc).OfClass(typeof(Material)).Where(t => t.Name == SlopedRailingFactory.HostMaterialName).Select(t => t.Id).ToList()) doc.Delete(oldId);
         var a = SlopedRailingFactory.EnsureHostTypeId(doc);
         var b = SlopedRailingFactory.EnsureHostTypeId(doc);
         AssertTrue(a == b, "same id on second call");
@@ -241,6 +244,8 @@ public static class SlopedRailingTests
     [LiveTest]
     public static void EnsureHostType_ReusesExistingMaterial(Document doc)
     {
+        foreach (var oldId in new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Where(t => t.Name == SlopedRailingFactory.HostTypeName).Select(t => t.Id).ToList()) doc.Delete(oldId);
+        foreach (var oldId in new FilteredElementCollector(doc).OfClass(typeof(Material)).Where(t => t.Name == SlopedRailingFactory.HostMaterialName).Select(t => t.Id).ToList()) doc.Delete(oldId);
         var m = Material.Create(doc, SlopedRailingFactory.HostMaterialName);
         var id = SlopedRailingFactory.EnsureHostTypeId(doc);
         var cs = ((FloorType)doc.GetElement(id)).GetCompoundStructure();

@@ -17,14 +17,13 @@ public static class Fixtures
 {
     private const double MmPerFoot = 304.8;
 
-    /// <summary>The lowest level at or above Z 0 (tests place absolute Z values relative to a level at 0).</summary>
+    /// <summary>The lowest level in the document.</summary>
     public static Level AnyLevel(Document doc)
     {
         return new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
-            .Where(l => l.Elevation >= -1e-6)
             .OrderBy(l => l.Elevation)
             .FirstOrDefault()
-            ?? throw new LiveAssertException("fixture: document has no level at or above Z 0");
+            ?? throw new LiveAssertException("fixture: document has no level");
     }
 
     public static PipeType PipeTypeNamed(Document doc, string name)
