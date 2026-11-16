@@ -124,130 +124,188 @@ Prasyarat: Revit 2026 terbuka dengan proyek berisi minimal satu tipe railing (mi
 - [ ] **Step 4:** `dotnet test tests/DID.RirKit.Core.Tests` → semua lulus (34 lama + yang baru).
 - [ ] **Step 5: Commit** `feat(core): rail path validation and comparison`.
 
+
 ---
 
-### Task 3: Revit — `RailingFactory`
+## Revisi 2026-11-16 — pendekatan host strip (menggantikan Task 3–5 lama)
+
+**Status:** Task 1 selesai (`b9337ee`), hasil **DATAR**: `Railing.Create`/`SetPath` menolak jalur yang tidak horizontal; Z jalur diabaikan. Task 2 selesai (`1022acf`). User memilih pendekatan **host strip otomatis** (2026-11-16).
+
+**Bukti dari uji controller (Project1, semua SubTransaction di-rollback, jumlah railing 0 sebelum/sesudah):**
+
+- Railing datar + `rail.HostId = floor.Id` pada lantai miring (`Floor.Create` dengan slope arrow, naik 1000 mm) → bbox railing 0..2100 mm (railing tipe "1100mm" ikut miring).
+- Strip lantai **poligonal** lebar 200 mm sepanjang seperempat lingkaran r = 3000 mm (8 dan 2 segmen), sudut-sudut batasnya di-`ModifySubElement` ke Z naik linear 0→1200 atau naik-turun → railing poligonal ber-host bbox 0..2300 mm. Stabil di semua percobaan, dengan atau tanpa `AddPoints` di garis tengah.
+- Strip berbatas **busur** + railing busur: hasil tidak konsisten (sering tetap datar 0..1100) → **jangan pakai busur**; semua jalur dan batas strip berupa garis.
+- `SlabShapeEditor` Revit 2026: `Enable()`, lalu **`Regenerate()` dan ambil ulang `floor.GetSlabShapeEditor()`** sebelum membaca `SlabShapeVertices` (editor lama memberi 0 verteks). `ModifySubElement(vertex, offset)` = offset dari muka atas lantai; `AddPoint(XYZ)`/`AddPoints(IList<XYZ>)` memakai Z **absolut**. `DrawPoint` tidak ada.
+- Menghapus host **ikut menghapus railing**-nya. Maka saat host diganti, railing dipindah ke host baru lebih dulu, baru host lama dihapus.
+
+**Architecture (revisi):** Kurva Rhino → polyline 3D dalam toleransi. Revit membuat (1) **lantai strip** tipis di sepanjang proyeksi denah polyline, sudut-sudutnya di-shape-edit ke Z polyline, dan (2) **railing datar** pada level yang di-host ke strip itu sehingga mengikuti Z. Dua output: `Railing` dan `Host`. Idempotensi lewat tanda tangan (hash input) di Extensible Storage railing.
+
+**Global Constraints tambahan:**
+
+- Skema Extensible Storage `DID_RirKit_RailingSource` GUID `295D615A-603F-4782-AC4B-7A610D333B68` (jangan diganti), satu field `string` bernama `Signature`.
+- Host: lantai non-struktural, tipe bawaan = `FloorType` non-foundation dengan `GetCompoundStructure()?.GetWidth()` terkecil (seri: `Name` Ordinal), komentar `ALL_MODEL_INSTANCE_COMMENTS` = `"DID Sloped Railing host"`.
+- Lebar strip bawaan 100 mm (dalam satuan model Rhino di GH: `GeometryDecoder.ToModelLength(100 / 304.8)`).
+- Busur tidak pernah dikirim ke Revit oleh komponen ini.
+
+**Review Focus tambahan:**
+
+1. Host diganti saat input berubah → railing **tidak ikut terhapus** (dipindah ke host baru sebelum host lama dihapus). Dipatok `Rehost_KeepsRailing_WhenOldHostDeleted` (Task 4).
+2. Tikungan tajam membuat strip miter memanjang → miter dibatasi 4 × setengah lebar. Dipatok `Edges_SharpTurn_MiterClamped` (Task 3).
+3. Kurva yang menumpuk di denah (heliks > 1 putaran) → error jelas. Dipatok di Task 5 (validasi GH) dan langkah e2e.
+
+---
+
+### Task 3: Core — `StripMath` dan `RailSignature`
 
 **Model:** Sonnet 5.5
 
 **Files:**
-- Create: `src/DID.RirKit.Revit/RailingFactory.cs`
-- Modify: `tests/DID.RirKit.LiveTests/Fixtures.cs` (tambah `AnyRailingType`)
-- Test: `tests/DID.RirKit.LiveTests/RailingTests.cs`
+- Create: `src/DID.RirKit.Core/StripMath.cs`, `src/DID.RirKit.Core/RailSignature.cs`
+- Test: `tests/DID.RirKit.Core.Tests/StripMathTests.cs`, `tests/DID.RirKit.Core.Tests/RailSignatureTests.cs`
 
 **Interfaces:**
-- Consumes: `RailPath`, `PathSeg`, `SegKind` (Task 2); aturan Z dari `docs/PRINSIP-RIR.md` §6 Railing (Task 1).
-- Produces (namespace `DID.RirKit.Revit`, semua panjang feet, **koordinat Z absolut model** di semua parameter dan nilai balik):
+- Consumes: `Vec3`.
+- Produces (namespace `DID.RirKit.Core`):
   ```csharp
-  public enum RailingUpdate { Unchanged, Updated, Failed }
-  public static class RailingFactory
+  public static class StripMath
   {
-      public static ElementId DefaultTypeId(Document doc);   // GetDefaultElementTypeId(StairsRailingType); bila invalid → RailingType pertama urut Name (Ordinal); bila tidak ada → InvalidElementId
-      public static PathSeg ToSeg(Curve c);                    // Line → Line; Arc → Arc (Mid = Evaluate(0.5, true)); lainnya → ArgumentException
-      public static IList<Curve> GetPathAbsolute(Railing r);   // GetPath() dikonversi ke Z absolut menurut aturan Task 1
-      public static Railing Create(Document doc, IList<Curve> path, ElementId typeId, ElementId levelId);
-      public static RailingUpdate TryUpdate(Railing r, IList<Curve> path, ElementId typeId, ElementId levelId);
+      public const double MiterLimit = 4.0; // × halfWidth
+      // Left = plan direction rotated +90° (CCW seen from +Z). Edge points keep the Z of their center point.
+      // Open: one left/right point per center point, ends perpendicular to the end segment.
+      // Closed (center[0] is NOT repeated at the end): every vertex mitered, including vertex 0.
+      // Throws ArgumentException("Segment <i> has no length in plan.") when a segment's XY length <= 1e-9;
+      // ArgumentException("A strip needs at least 2 points.") when < 2 points (closed: "A closed strip needs at least 3 points." when < 3).
+      public static (Vec3[] Left, Vec3[] Right) Edges(IReadOnlyList<Vec3> center, double halfWidth, bool closed);
+  }
+  public static class RailSignature
+  {
+      // Each value rounded to (long)Math.Round(v / quantum) (so -0 == 0), joined with ';', SHA-256 of UTF-8, first 16 hex chars, upper case.
+      public static string Of(IEnumerable<double> values, double quantum);
   }
   ```
-- `Create`: lempar `ArgumentException` bila `RailPath.Validate(segs, doc.Application.VertexTolerance, doc.Application.ShortCurveTolerance, doc.Application.AngleTolerance)` tidak null (pesannya diteruskan), atau bila jalur tertutup dan Task 1 mencatat jalur tertutup ditolak (`"Closed curves are not supported by Revit railings. Split the curve."`). Jalur dikonversi ke Z yang diharapkan Revit menurut aturan Task 1, `Railing.Create`, lalu set `STAIRS_RAILING_BASE_LEVEL_PARAM` = level dan `STAIRS_RAILING_HEIGHT_OFFSET` sesuai aturan Task 1 sehingga `GetPathAbsolute` = `path`.
-- `TryUpdate` (urutan): `r` tidak valid → `Failed`. Tipe beda → `Element.IsValidType` lalu `ChangeTypeId` (gagal → `Failed`). Level beda → set parameter level (dan offset sesuai aturan). `RailPath.SameAs(GetPathAbsolute(r) → segs, path → segs, VertexTolerance)` → bila sama dan tipe/level tidak berubah kembalikan `Unchanged` **tanpa** memanggil `SetPath`; selain itu `SetPath` lalu `Updated`. Exception Revit dari `SetPath` → `Failed`.
-- Fixture: `public static RailingType AnyRailingType(Document doc)` — `RailingType` pertama urut `Name` Ordinal, atau `LiveAssertException("fixture: document has no railing type")`.
+  Miter pada verteks: arah = jumlah normal kiri kedua segmen yang bertemu, dinormalisasi; panjang = `halfWidth / cos(θ/2)` dengan θ sudut belok; bila panjang > `MiterLimit × halfWidth`, pakai `MiterLimit × halfWidth`.
 
-- [ ] **Step 1: Tulis uji langsung yang gagal** di `RailingTests.cs` (pola `FloorTests`: `[LiveTest] public static void M(Document doc)`, helper mm→feet, `doc.Regenerate()` sebelum mengukur, Z diukur dari `GetPathAbsolute` relatif `level.Elevation`, tol 1 mm):
-  - `Railing_Flat_KeepsZ`: garis datar Z=0 → Z awal/akhir 0.
-  - `Railing_SlopedLine_KeepsZ`: (0,0,0)→(0,5000,1000) → Z akhir 1000; bbox Max.Z − Min.Z ≥ 900 mm.
-  - `Railing_Mixed_KeepsEachZ`: jalur kasus C Task 1 → keempat titik Z sesuai.
-  - `Railing_Arc_KeepsMid`: busur miring kasus D (atau busur datar kasus E bila Task 1 mencatat busur miring ditolak) → `ToSeg` jalur hasil `Kind == Arc` dan Mid Z = input Mid Z.
-  - `Railing_PathBelowLevel_KeepsZ`: kasus H → Z awal −500, akhir +500.
-  - `Railing_Update_SamePath_Unchanged`: `Create` lalu `TryUpdate` jalur sama → `Unchanged`, Id sama.
-  - `Railing_Update_NewPath_Updated`: `TryUpdate` dengan jalur miring lain → `Updated`, Id sama, Z akhir baru.
-  - `Railing_Update_ChangeType`: hanya bila dokumen punya ≥2 tipe (selain itu lulus dengan catatan `"skipped: one railing type"`) → `Updated`, `GetTypeId()` = tipe baru.
-  - `Create_Discontinuous_Throws`: dua garis dengan celah 50 mm → `ArgumentException` berpesan `"Curve is not continuous. Join it into one curve without gaps."`.
-  - `DefaultTypeId_IsRailingType`: hasilnya elemen `RailingType`.
-- [ ] **Step 2:** `tools/live-test.ps1 -Filter Railing` → gagal build (`RailingFactory` belum ada).
-- [ ] **Step 3:** Implementasikan `RailingFactory.cs` dan `Fixtures.AnyRailingType`. Komentar kelas mengutip aturan Z dari PRINSIP §6 Railing.
-- [ ] **Step 4:** `tools/live-test.ps1 -Filter "Railing_|Create_Discontinuous|DefaultTypeId"` → tempel ke Revit MCP. Expected: `TOTAL 10 PASS 10 FAIL 0`.
-- [ ] **Step 5:** Jalankan seluruh uji langsung (`tools/live-test.ps1` tanpa filter) → tidak ada regresi; hitung `Railing` di dokumen sebelum dan sesudah via `send_code_to_revit` → sama.
-- [ ] **Step 6: Commit** `feat(revit): railing factory with absolute-Z path`.
+- [ ] **Step 1: Tulis uji yang gagal:**
+  - `Edges_Straight_OffsetsBothSides`: center (0,0,0),(10,0,2), hw 1 → Left (0,1,0),(10,1,2); Right (0,-1,0),(10,-1,2).
+  - `Edges_LTurn_Miter`: (0,0,0),(10,0,0),(10,10,5), hw 1 → Left[1] = (9,1,0), Right[1] = (11,-1,0); Left[2] = (9,10,5).
+  - `Edges_Closed_Square`: (0,0,0),(10,0,0),(10,10,0),(0,10,0) closed, hw 1 → Left[0] = (1,1,0), Right[0] = (-1,-1,0), panjang array 4.
+  - `Edges_SharpTurn_MiterClamped`: (0,0,0),(10,0,0),(0,1,0), hw 1 → jarak plan Left[1] dan Right[1] ke (10,0) ≤ 4 + 1e-9.
+  - `Edges_ZeroPlanSegment_Throws`: (0,0,0),(0,0,3) → pesan `"Segment 0 has no length in plan."`.
+  - `Edges_TooFewPoints_Throws`: satu titik → `"A strip needs at least 2 points."`.
+  - `Signature_SameWithinQuantum`: [1.0, 2.0] vs [1.0004, 1.9996], q 0.001 → sama.
+  - `Signature_DiffersWhenValueChanges`: [1.0, 2.0] vs [1.0, 2.01] → beda.
+  - `Signature_NegativeZero_EqualsZero`; `Signature_Format`: cocok `^[0-9A-F]{16}$`.
+- [ ] **Step 2:** `dotnet test tests/DID.RirKit.Core.Tests` → gagal build.
+- [ ] **Step 3:** Implementasikan kedua kelas.
+- [ ] **Step 4:** `dotnet test tests/DID.RirKit.Core.Tests` → semua lulus (52 lama + baru).
+- [ ] **Step 5: Commit** `feat(core): strip edges and rail signature`.
 
 ---
 
-### Task 4: GH — `RailPathBuilder` dan komponen `DID Sloped Railing RIR`
+### Task 4: Revit — `SlopedRailingFactory` dan `RailingSource`
 
 **Model:** Sonnet 5.5
 
 **Files:**
-- Create: `src/DID.RirKit.GH/Support/RailPathBuilder.cs`
+- Create: `src/DID.RirKit.Revit/SlopedRailingFactory.cs`, `src/DID.RirKit.Revit/RailingSource.cs`
+- Modify: `tests/DID.RirKit.LiveTests/Fixtures.cs` (tambah `RailingTypeNamed(Document doc, string name)`)
+- Modify: `docs/PRINSIP-RIR.md` §6 `### Railing`: ganti butir 6 (keliru: "hanya lewat tangga/ramp atau family") dengan temuan host di bagian *Bukti* revisi ini, bertanda **[U]**.
+- Test: `tests/DID.RirKit.LiveTests/SlopedRailingTests.cs`
+
+**Interfaces:**
+- Consumes: `StripMath.Edges`, `RailPath.Validate`, `PathSeg`, `SegKind` (Core).
+- Produces (namespace `DID.RirKit.Revit`, feet, Z absolut):
+  ```csharp
+  public sealed record SlopedRailingSpec(
+      IReadOnlyList<XYZ> Center, bool Closed, double HalfWidth,
+      ElementId RailingTypeId, ElementId HostTypeId, ElementId LevelId, string Signature);
+
+  public static class SlopedRailingFactory
+  {
+      public const string HostComment = "DID Sloped Railing host";
+      public static ElementId DefaultRailingTypeId(Document doc);  // GetDefaultElementTypeId(StairsRailingType); invalid → RailingType pertama urut Name Ordinal; tidak ada → InvalidElementId
+      public static ElementId ThinnestFloorTypeId(Document doc);   // aturan di Global Constraints tambahan; tidak ada → InvalidElementId
+      public static string? Validate(Document doc, SlopedRailingSpec spec); // RailPath.Validate atas segmen garis Center (tertutup: + segmen penutup), tol = VertexTolerance, minLength = ShortCurveTolerance, angleTol = AngleTolerance; null = valid
+      public static Floor CreateHost(Document doc, SlopedRailingSpec spec);
+      public static Railing CreateRailing(Document doc, SlopedRailingSpec spec, Floor host);
+      public static void Rehost(Railing railing, SlopedRailingSpec spec, Floor host);
+  }
+  public static class RailingSource
+  {
+      public static void Write(Element railing, string signature);
+      public static bool TryRead(Element railing, out string signature);
+  }
+  ```
+- `CreateHost`: `Validate` tidak null → `ArgumentException(pesan)`. `StripMath.Edges(Center sebagai Vec3, HalfWidth, Closed)`. Loop batas: terbuka = Left[0..n] lalu Right[n..0]; tertutup = dua loop (Left dan Right). Semua titik loop diproyeksikan ke Z = `minZ` (Z terendah Center). `Floor.Create(doc, loops, HostTypeId, LevelId)` (non-struktural); `FLOOR_HEIGHTABOVELEVEL_PARAM` = `minZ − level.Elevation`; komentar = `HostComment`; `Regenerate`; `GetSlabShapeEditor().Enable()`; `Regenerate`; **ambil ulang editor**; tiap verteks → titik edge (Left/Right) terdekat menurut XY → `ModifySubElement(v, z − minZ)`; `Regenerate`. Verteks tanpa titik edge dalam `VertexTolerance × 10` → `InvalidOperationException("Host vertex has no matching strip point.")`.
+- `CreateRailing`: jalur = garis-garis Center dengan Z = `level.Elevation` (tertutup: + segmen penutup) → `Railing.Create(doc, loop, RailingTypeId, LevelId)`; `STAIRS_RAILING_HEIGHT_OFFSET` = 0; `HostId = host.Id`; `RailingSource.Write(railing, Signature)`; `Regenerate`.
+- `Rehost`: tipe beda → `ChangeTypeId`; `STAIRS_RAILING_BASE_LEVEL_PARAM` = level; `SetPath` (jalur seperti `CreateRailing`); `HostId = host.Id`; `RailingSource.Write`; `Regenerate`.
+- `RailingSource`: pola `src/DID.RirKit.Revit/PipeSource.cs` (`Schema.Lookup` dulu, `SchemaBuilder` bila belum ada), nama/GUID di Global Constraints tambahan, `AccessLevel.Public` baca/tulis.
+
+- [ ] **Step 1: Tulis uji langsung yang gagal** di `SlopedRailingTests.cs` (pola `FloorTests`; level terendah; tipe railing `"1100mm"` lewat `Fixtures.RailingTypeNamed`; host tipe `ThinnestFloorTypeId`; half width 100 mm; `H` = tinggi bbox railing datar tipe yang sama yang dibuat di uji itu; tol 20 mm):
+  - `Sloped_Straight_FollowsRise`: (0,0,0)→(0,5000,1000) → bbox railing Max.Z − level ≈ 1000 + H; `railing.HostId == host.Id`.
+  - `Sloped_PolylineArc_FollowsRise`: 8 garis seperempat lingkaran r 3000, Z linear 0→1200 → Max ≈ 1200 + H.
+  - `Sloped_UpDown_FollowsPeak`: 8 garis seperempat lingkaran, Z = 1200·sin(π·i/8) → Max ≈ 1200 + H.
+  - `Sloped_Closed_Square`: persegi 3000 tertutup, Z sudut 0, 0, 600, 600 → railing dan host valid, Max ≈ 600 + H.
+  - `Sloped_BelowLevel`: lurus (0,0,−500)→(0,5000,500) → bbox railing Min.Z − level ≈ −500, Max ≈ 500 + H.
+  - `Rehost_KeepsRailing_WhenOldHostDeleted`: buat host A + railing; buat host B dari jalur lain; `Rehost(railing, specB, B)`; `doc.Delete(A.Id)`; `Regenerate` → railing masih valid, `HostId == B.Id`.
+  - `Source_RoundTrip`: `Write` lalu `TryRead` → sama; railing tanpa data → `false`.
+  - `Validate_Vertical_Message`: Center (0,0,0),(0,0,1000 mm) → `"Segment 0 is vertical. A railing cannot run straight up."`.
+  - `ThinnestFloorType_IsFloorType`: hasilnya `FloorType` non-foundation.
+- [ ] **Step 2:** `tools/live-test.ps1 -Filter "Sloped_|Rehost_|Source_RoundTrip|Validate_Vertical|ThinnestFloorType"` → gagal build.
+- [ ] **Step 3:** Implementasikan `RailingSource`, `SlopedRailingFactory`, fixture; perbarui PRINSIP.
+- [ ] **Step 4:** Jalankan filter yang sama lewat Revit MCP → `TOTAL 9 PASS 9 FAIL 0`. Bila sebuah bbox gagal, catat angka mentahnya di laporan sebelum mengubah apa pun.
+- [ ] **Step 5:** Seluruh uji langsung (`tools/live-test.ps1` tanpa filter) → tidak ada regresi; jumlah `Railing` dan `Floor` di dokumen sebelum = sesudah.
+- [ ] **Step 6: Commit** `feat(revit): sloped railing via shaped host strip`.
+
+---
+
+### Task 5: GH — komponen `DID Sloped Railing RIR`
+
+**Model:** Sonnet 5.5
+
+**Files:**
 - Create: `src/DID.RirKit.GH/Components/AddSlopedRailing.cs`
 
 **Interfaces:**
-- Consumes: `RailingFactory`, `RailingUpdate` (Task 3); `RailPath`, `PathSeg` (Task 2); `Inputs`, `Tolerances`, `Conversions` (sudah ada di `Support`).
-- Produces:
-  ```csharp
-  static class RailPathBuilder
-  {
-      // Rhino model units in, Rhino model units out. Never projects: Z is kept.
-      public static List<Curve> Build(Curve curve, double tolerance, double angleTolerance, double minLength, bool allowTiltedArcs);
-  }
-  ```
-  Algoritme `Build`: (1) `curve.Simplify(CurveSimplifyOptions.All & ~CurveSimplifyOptions.Merge, tolerance, angleTolerance) ?? curve`; (2) pecah dengan `DuplicateSegments()` (kurva tunggal → dirinya); (3) tiap segmen: linear dalam `tolerance` → `LineCurve`; `TryGetArc(out arc, tolerance)` dan (`allowTiltedArcs` atau normal busur sejajar Z dalam `angleTolerance`) → `ArcCurve`; lingkaran penuh → dua `ArcCurve` setengah; selain itu `ToArcsAndLines(tolerance, angleTolerance, minLength, 0)` lalu ulangi aturan busur pada tiap potongan, dan busur yang tidak boleh diganti `ToPolyline(0, 0, angleTolerance, 0, 0, tolerance, minLength, 0, true)` menjadi garis-garis. Hasil berurutan dari awal kurva ke akhir.
-- `AddSlopedRailing : ElementTrackerComponent` — nama, nickname, kategori, sub-kategori, GUID di Global Constraints; deskripsi `"Adds a Railing that follows the curve in 3D, keeping its slope. Accepts straight, curved and non-planar curves."`.
+- Consumes: `SlopedRailingFactory`, `SlopedRailingSpec`, `RailingSource` (Task 4); `RailSignature`, `RailPath` (Core); `Inputs`, `Tolerances` (`Support`); pola tracking dua posisi dari `AddCapOpenEnds.cs` (`UpdateDocument` + `Params.ReadTrackedElement`/`WriteTrackedElement`).
+- `AddSlopedRailing : ElementTrackerComponent` — nama/nickname/kategori/sub-kategori/GUID di Global Constraints; deskripsi `"Adds a Railing that follows the curve in 3D by hosting it on a thin shaped floor strip. Accepts straight, curved and non-planar curves."`.
   - Input:
-    | Nama | Nick | Param | Akses | Relevansi | Deskripsi |
-    | --- | --- | --- | --- | --- | --- |
-    | `Document` | `DOC` | `RirParams.Document` | item | Occasional, Optional | `"Document to add the railing to. Empty uses the active Revit document"` |
-    | `Curve` | `C` | `Param_Curve` | item | Binding | `"Railing path. Its Z is kept, so sloped, curved and non-planar curves give sloped railings"` |
-    | `Type` | `T` | `RirParams.ElementType`, `SelectedBuiltInCategory = OST_StairsRailing` (properti ada di 1.35, `Parameters/ElementType.cs:27`) | item | Primary, Optional | `"Railing type loaded in Revit. Empty uses the document's default railing type"` |
-    | `Level` | `L` | `RirParams.Level` | item | Primary, Optional | `"Base level. Empty uses the level nearest to the lowest point of the curve"` |
-    | `Flipped` | `F` | `Param_Boolean` | item | Occasional, Optional | `"Flips the railing to the other side of its path. Empty means false"` |
-    | `Tolerance` | `Tol` | `Param_Number` | item | Occasional, Optional | `"Maximum deviation when curves are converted to lines and arcs. Empty uses the Rhino document tolerance"` |
-  - Output: `Railing`/`R` `RirParams.GraphicalElement`, `"Sloped railing element"`.
-  - `TrySolveInstance`: `TryGetDocumentOrCurrent` → `ReconstructElement<ARDB.Architecture.Railing>(doc.Value, "Railing", old => …)`:
-    1. `Curve` kosong → `return null!`. Kurva tidak valid → `RuntimeException("Curve is not valid.")`.
-    2. Tipe: `Inputs.TryGet` → bila ada, `type.Value is not ARDB.Architecture.RailingType` → `RuntimeException($"Type '{type.Nomen}' is not a railing type.")`; bila kosong `RailingFactory.DefaultTypeId`, invalid → `RuntimeException("The document has no railing type. Load a railing family first.")`.
-    3. Level: `RirParams.Level.GetDataOrDefault(this, DA, "Level", out level, doc, bbox.Min.Z)` (sama seperti `AddSlopedFloor`).
-    4. `tolerance` = input `Tolerance` atau `Rhino.RhinoDoc.ActiveDoc?.ModelAbsoluteTolerance ?? Tolerances.Vertex(document)`, minimal `Tolerances.Vertex(document)`; `minLength = Tolerances.ShortCurve(document)`.
-    5. `segments = RailPathBuilder.Build(curve, tolerance, Tolerances.Angle, minLength, allowTiltedArcs)`; `allowTiltedArcs` = hasil Task 1 kasus D sebagai konstanta bernama `TiltedArcsSupported` dengan komentar yang merujuk PRINSIP §6 Railing.
-    6. `path`: tiap segmen `LineCurve lc` → `lc.Line.ToLine()`, `ArcCurve ac` → `ac.Arc.ToArc()` (ekstensi public `GeometryEncoder`, model units → feet). `RailPath.Validate` pada `path.Select(RailingFactory.ToSeg)` dengan toleransi Revit; pesan tidak null → `RuntimeException(pesan)`.
-    7. `old` valid dan `RailingFactory.TryUpdate(old, path, typeId, level.Value.Id)` ≠ `Failed` → hasil = `old`. Selain itu `old.ReplaceElement(RailingFactory.Create(...), ExcludeUniqueProperties)` dengan `ExcludeUniqueProperties` = `ELEM_FAMILY_AND_TYPE_PARAM, ELEM_FAMILY_PARAM, ELEM_TYPE_PARAM, STAIRS_RAILING_BASE_LEVEL_PARAM, STAIRS_RAILING_HEIGHT_OFFSET` (daftar RIR `RailingByCurve`). `ArgumentException` dari factory → `RuntimeException(e.Message)`.
-    8. `Flipped` (kosong = false) ≠ `rail.Flipped` → `rail.Flip()`.
-    9. `Message = RailPath.Summary(segs)`; `DA.SetData("Railing", rail)`; kembalikan `rail`.
+    | Nama | Nick | Param | Relevansi | Deskripsi |
+    | --- | --- | --- | --- | --- |
+    | `Document` | `DOC` | `RirParams.Document` | Occasional, Optional | `"Document to add the railing to. Empty uses the active Revit document"` |
+    | `Curve` | `C` | `Param_Curve` | Binding | `"Railing path. Its Z is kept, so sloped, curved and non-planar curves give sloped railings"` |
+    | `Type` | `T` | `RirParams.ElementType`, `SelectedBuiltInCategory = OST_StairsRailing` | Primary, Optional | `"Railing type loaded in Revit. Empty uses the document's default railing type"` |
+    | `Level` | `L` | `RirParams.Level` | Primary, Optional | `"Base level. Empty uses the level nearest to the lowest point of the curve"` |
+    | `Host Width` | `W` | `Param_Number` | Occasional, Optional | `"Width of the floor strip the railing is hosted on. Empty means 100 mm"` |
+    | `Host Type` | `HT` | `RirParams.ElementType`, `SelectedBuiltInCategory = OST_Floors` | Occasional, Optional | `"Floor type of the host strip. Empty uses the thinnest floor type"` |
+    | `Flipped` | `F` | `Param_Boolean` | Occasional, Optional | `"Flips the railing to the other side of its path. Empty means false"` |
+    | `Tolerance` | `Tol` | `Param_Number` | Occasional, Optional | `"Maximum deviation when the curve is converted to straight segments. Empty means 10 mm"` |
+  - Output: `Railing`/`R` `RirParams.GraphicalElement` `"Sloped railing element"`; `Host`/`H` `RirParams.GraphicalElement` `"Floor strip hosting the railing"`.
+  - `TrySolveInstance`: dokumen lewat `TryGetDocumentOrCurrent`; lalu satu `UpdateDocument(doc.Value, () => …)`:
+    1. Baca dua posisi tracking: `Params.ReadTrackedElement("Railing", doc, out Railing? oldRail)`, `Params.ReadTrackedElement("Host", doc, out Floor? oldHost)`.
+    2. Kurva kosong → tulis `null` ke kedua posisi, return. Kurva tidak valid → `RuntimeException("Curve is not valid.")`.
+    3. `tol` = input atau `GeometryDecoder.ToModelLength(10 / 304.8)`, minimal `Tolerances.Vertex(document)`. Polyline: `curve.ToPolyline(0, 0, 0.1, 0, 0, tol, Tolerances.ShortCurve(document), 0, true)` → `TryGetPolyline`; gagal → `RuntimeException("Curve could not be converted to straight segments.")`. Kurva tertutup → buang titik terakhir yang sama dengan titik pertama, `closed = true`.
+    4. Denah menumpuk: `Rhino.Geometry.Intersect.Intersection.CurveSelf(Curve.ProjectToPlane(curve, Plane.WorldXY), tol).Count > 0` → `RuntimeException("Curve overlaps itself in plan. Split it into pieces that do not overlap in plan view.")`.
+    5. Tipe railing: bukan `RailingType` → `$"Type '{type.Nomen}' is not a railing type."`; kosong → `DefaultRailingTypeId`, invalid → `"The document has no railing type. Load a railing family first."`. Host Type: bukan `FloorType` → `$"Host Type '{t.Nomen}' is not a floor type."`; kosong → `ThinnestFloorTypeId`, invalid → `"The document has no floor type for the host strip."`. Level: `RirParams.Level.GetDataOrDefault(this, DA, "Level", out level, doc, bbox.Min.Z)`.
+    6. `Center` = titik polyline → `GeometryEncoder.ToInternalLength` per koordinat (feet). `HalfWidth` = `ToInternalLength(width) / 2`. `Signature = RailSignature.Of([koordinat Center..., HalfWidth, closed ? 1 : 0, railingTypeId, hostTypeId, levelId (sebagai double dari .Value)], doc.Application.VertexTolerance)`.
+    7. `SlopedRailingFactory.Validate` tidak null → `RuntimeException(pesan)`.
+    8. Bila `oldRail` dan `oldHost` valid, `RailingSource.TryRead(oldRail, out s) && s == Signature`, dan `oldRail.HostId == oldHost.Id` → pakai keduanya tanpa perubahan. Selain itu: `host = CreateHost`; `oldRail` valid → `Rehost(oldRail, spec, host)`, `rail = oldRail`; selain itu `rail = CreateRailing`. `ArgumentException`/`InvalidOperationException` → `RuntimeException(e.Message)`.
+    9. `Flipped` (kosong = false) ≠ `rail.Flipped` → `rail.Flip()`.
+    10. Tulis **Railing dulu lalu Host**: `Params.WriteTrackedElement("Railing", doc, rail)`, `Params.WriteTrackedElement("Host", doc, host)` (host lama terhapus oleh tracking setelah railing pindah). `DA.SetData` keduanya. `Message = RailPath.Summary(segmen garis Center dalam feet)`.
   - `Exposure` = `GH_Exposure.primary`.
 
-- [ ] **Step 1:** Implementasikan `RailPathBuilder`.
-- [ ] **Step 2:** Implementasikan `AddSlopedRailing`.
-- [ ] **Step 3:** `dotnet build DID.RirKit.sln -c Debug` → 0 error, tidak ada warning baru; `dotnet test tests/DID.RirKit.Core.Tests` → semua lulus.
-- [ ] **Step 4:** Periksa dengan `mcp__rea__inspect_managed_members` (atau reflection) bahwa `DID.RirKit.gha` memuat `DID.RirKit.GH.Components.AddSlopedRailing` dengan GUID di atas, dan catat hasilnya di pesan commit.
-- [ ] **Step 5: Commit** `feat(gh): DID Sloped Railing RIR component`.
+- [ ] **Step 1:** Implementasikan komponen.
+- [ ] **Step 2:** `dotnet build DID.RirKit.sln -c Debug` → 0 error, tidak ada warning baru; `dotnet test tests/DID.RirKit.Core.Tests` → lulus.
+- [ ] **Step 3:** Periksa lewat reflection/`mcp__rea__inspect_managed_members` bahwa `DID.RirKit.gha` memuat `DID.RirKit.GH.Components.AddSlopedRailing` dengan GUID di atas; catat di pesan commit.
+- [ ] **Step 4: Commit** `feat(gh): DID Sloped Railing RIR component`.
 
 ---
 
-### Gerbang user (sebelum Task 5)
+### Gerbang user (sebelum Task 6)
 
-Plugin GH baru bisa dimuat setelah deploy, dan `deploy.ps1` + Loader dibuat oleh Task 11 rencana RIR Kit (belum dikerjakan). Pilihan untuk user:
+Sama seperti versi lama: butuh `deploy.ps1` + Loader dari Task 11 RIR Kit; Revit ditutup → deploy → dibuka.
 
-1. Gabungkan `feat/sloped-railing` ke `feat/rir-kit-v1` lalu jalankan Task 11–12 RIR Kit; Task 5 di bawah ikut dijalankan pada gerbang yang sama, **atau**
-2. Tunda Task 5.
+### Task 6: Uji ujung-ke-ujung di Grasshopper
 
-Saat lingkungan siap: Revit ditutup → `deploy.ps1` → Revit dibuka → RIR → Grasshopper dari tab Rhinoceros.
-
----
-
-### Task 5: Uji ujung-ke-ujung di Grasshopper dan dokumentasi
-
-**Model:** Sonnet 5.5
-
-**Files:**
-- Create: `tests/live/gh-e2e-railing.md`
-- Modify: `docs/PRINSIP-RIR.md`, `README.md` (bila sudah ada; bila belum, catatan masuk ke Task 13 RIR Kit)
-- Modify: file mana pun yang perlu diperbaiki akibat temuan
-
-Semua langkah di `GH_Document` baru di memori (bukan canvas user) lewat `mcp__rhino__run_csharp`/`run_python`; hasil diperiksa lewat `mcp__revit__send_code_to_revit`; bergantian.
-
-- [ ] **Step 1 — termuat:** komponen GUID `B7D4F394-…` ada di `ComponentServer.ObjectProxies`, kategori `DID`, sub-kategori `Arsitektur`, nama `DID Sloped Railing RIR`.
-- [ ] **Step 2 — bentuk:** (a) garis miring 0→5000 mm naik 1000 → railing, Z jalur sesuai (±1 mm). (b) polyline naik-datar-naik (kasus C). (c) busur miring. (d) heliks Rhino (`Helix` radius 1000, pitch 1500, 1 putaran) → railing heliks, `Message` memuat jumlah segmen. (e) kurva NURBS 3D bebas.
-- [ ] **Step 3 — tipe:** sambungkan `Type` ke tipe railing kedua dari komponen `Element Types` RIR → tipe berubah, ElementId sama.
-- [ ] **Step 4 — idempoten:** `NewSolution(true)` dua kali → ElementId semua railing identik.
-- [ ] **Step 5 — perubahan dan hapus:** geser kurva → ElementId sama, jalur baru; putuskan kabel `Curve` → railing terhapus; unpin railing di Revit lalu solve → tidak diubah, ada peringatan.
-- [ ] **Step 6 — error:** kurva dengan segmen vertikal → pesan `"Segment <i> is vertical…"`; `Type` diisi tipe lantai → `"… is not a railing type."`; tidak ada exception tak tertangani.
-- [ ] **Step 7:** Bersihkan elemen uji (kosongkan input dulu agar tracking menghapus), tulis `tests/live/gh-e2e-railing.md`, perbarui PRINSIP §6 Railing dengan temuan, commit `test: sloped railing GH end-to-end`.
+Seperti Task 5 lama, dengan penyesuaian: periksa juga output `Host` (lantai strip, komentar `"DID Sloped Railing host"`); geser kurva → ElementId **railing** tetap, host berganti, tidak ada host yatim (jumlah lantai berkomentar host = jumlah railing); heliks > 1 putaran → pesan overlap.
