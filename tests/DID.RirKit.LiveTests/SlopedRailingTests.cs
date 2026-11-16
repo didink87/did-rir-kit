@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
+using DID.RirKit.Revit;
+using static DID.RirKit.LiveTests.Fixtures;
+
+namespace DID.RirKit.LiveTests;
+
+/// <summary>SlopedRailingFactory against a live document (lowest level, type "1100mm", 200 mm strip).</summary>
+public static class SlopedRailingTests
+{
+    private const double Mm = 304.8;
+    private const double Tol = 20;
+
+    private static XYZ P(double x, double y, double z) => new(x / Mm, y / Mm, z / Mm);
+
+    private static SlopedRailingSpec Spec(Document doc, Level level, IReadOnlyList<XYZ> pts, bool closed, string sig = "t") =>
+        new(pts, closed, 100 / Mm, RailingTypeNamed(doc, "1100mm").Id,
+            SlopedRailingFactory.ThinnestFloorTypeId(doc), level.Id, sig);
+
+    // Height of the same railing type created flat.
+    private static double FlatHeightMm(Document doc, Level level)
+    {
+        var loop = new CurveLoop();
+        loop.Append(Line.CreateBound(new XYZ(50, 50, level.Elevation), new XYZ(50, 60, level.Elevation)));
+        var r = Railing.Create(doc, loop, RailingTypeNamed(doc, "1100mm").Id, level.Id);
+        doc.Regenerate();
+        var bb = r.get_BoundingBox(null);
+        var h = (bb.Max.Z - level.Elevation) * Mm;
+        doc.Delete(r.Id);
+        return h;
+    }
+
+    private static List<XYZ> Quarter(Func<int, double> z, int n = 8)
+    {
+        var pts = new List<XYZ>();
+        for (var i = 0; i <= n; i++)
+        {
+            var a = Math.PI / 2 * i / n;
+            pts.Add(P(3000 * Math.Cos(a), 3000 * Math.Sin(a), z(i)));
+        }
+        return pts;
+    }
+
+    private static (Railing r, Floor h, BoundingBoxXYZ bb) Build(Document doc, SlopedRailingSpec spec)
+    {
+        var host = SlopedRailingFactory.CreateHost(doc, spec);
+        var r = SlopedRailingFactory.CreateRailing(doc, spec, host);
+        doc.Regenerate();
+        return (r, host, r.get_BoundingBox(null));
+    }
+
+    private static double MaxMm(BoundingBoxXYZ bb, Level l) => (bb.Max.Z - l.Elevation) * Mm;
+    private static double MinMm(BoundingBoxXYZ bb, Level l) => (bb.Min.Z - l.Elevation) * Mm;
+
+    [LiveTest]
+    public static void Sloped_Straight_FollowsRise(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
+        var (r, host, bb) = Build(doc, spec);
+        AssertNear(1000 + h, MaxMm(bb, level), Tol, "max Z");
+        AssertTrue(r.HostId == host.Id, "railing host");
+    }
+
+    [LiveTest]
+    public static void Sloped_PolylineArc_FollowsRise(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, Quarter(i => 1200.0 * i / 8), false);
+        var (_, _, bb) = Build(doc, spec);
+        AssertNear(1200 + h, MaxMm(bb, level), Tol, "max Z");
+    }
+
+    [LiveTest]
+    public static void Sloped_UpDown_FollowsPeak(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, Quarter(i => 1200 * Math.Sin(Math.PI * i / 8)), false);
+        var (_, _, bb) = Build(doc, spec);
+        AssertNear(1200 + h, MaxMm(bb, level), Tol, "max Z");
+    }
+
+    [LiveTest]
+    public static void Sloped_Closed_Square(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var pts = new[] { P(0, 0, 0), P(3000, 0, 0), P(3000, 3000, 600), P(0, 3000, 600) };
+        var spec = Spec(doc, level, pts, true);
+        var (r, host, bb) = Build(doc, spec);
+        AssertTrue(r.IsValidObject && host.IsValidObject, "railing and host valid");
+        AssertNear(600 + h, MaxMm(bb, level), Tol, "max Z");
+    }
+
+    [LiveTest]
+    public static void Sloped_BelowLevel(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, new[] { P(0, 0, -500), P(0, 5000, 500) }, false);
+        var (_, _, bb) = Build(doc, spec);
+        AssertNear(-500, MinMm(bb, level), Tol, "min Z");
+        AssertNear(500 + h, MaxMm(bb, level), Tol, "max Z");
+    }
+
+    [LiveTest]
+    public static void Rehost_KeepsRailing_WhenOldHostDeleted(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
+        var (r, a, _) = Build(doc, specA);
+        var specB = Spec(doc, level, new[] { P(2000, 0, 0), P(2000, 5000, 800) }, false);
+        var b = SlopedRailingFactory.CreateHost(doc, specB);
+        SlopedRailingFactory.Rehost(r, specB, b);
+        doc.Delete(a.Id);
+        doc.Regenerate();
+        AssertTrue(r.IsValidObject, "railing survives deleting the old host");
+        AssertTrue(r.HostId == b.Id, "railing hosted on B");
+    }
+
+    [LiveTest]
+    public static void Source_RoundTrip(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var loop = new CurveLoop();
+        loop.Append(Line.CreateBound(new XYZ(0, 0, level.Elevation), new XYZ(0, 10, level.Elevation)));
+        var r = Railing.Create(doc, loop, RailingTypeNamed(doc, "1100mm").Id, level.Id);
+        AssertTrue(!RailingSource.TryRead(r, out _), "no data before write");
+        RailingSource.Write(r, "sig-123");
+        AssertTrue(RailingSource.TryRead(r, out var s), "TryRead after write");
+        AssertTrue(s == "sig-123", $"signature was '{s}'");
+    }
+
+    [LiveTest]
+    public static void Validate_Vertical_Message(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var spec = Spec(doc, level, new[] { P(0, 0, 0), P(0, 0, 1000) }, false);
+        var msg = SlopedRailingFactory.Validate(doc, spec);
+        AssertTrue(msg == "Segment 0 is vertical. A railing cannot run straight up.", $"message was '{msg}'");
+    }
+
+    [LiveTest]
+    public static void ThinnestFloorType_IsFloorType(Document doc)
+    {
+        var id = SlopedRailingFactory.ThinnestFloorTypeId(doc);
+        AssertTrue(id != ElementId.InvalidElementId, "id valid");
+        var t = doc.GetElement(id) as FloorType;
+        AssertTrue(t is not null && !t.IsFoundationSlab, "non-foundation FloorType");
+    }
+}

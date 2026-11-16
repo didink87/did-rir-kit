@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Plumbing;
 
 namespace DID.RirKit.LiveTests;
@@ -47,6 +48,13 @@ public static class Fixtures
             .OrderBy(t => t.Name, StringComparer.Ordinal)
             .FirstOrDefault()
             ?? throw new LiveAssertException("fixture: document has no (non-foundation) floor type");
+    }
+
+    public static RailingType RailingTypeNamed(Document doc, string name)
+    {
+        return new FilteredElementCollector(doc).OfClass(typeof(RailingType)).Cast<RailingType>()
+            .FirstOrDefault(t => t.Name == name)
+            ?? throw new LiveAssertException($"fixture: railing type '{name}' not found");
     }
 
     /// <summary>The end connector of an MEP curve closest to <paramref name="point"/>.</summary>
