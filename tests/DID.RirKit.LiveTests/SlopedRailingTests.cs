@@ -220,4 +220,45 @@ public static class SlopedRailingTests
         var t = doc.GetElement(id) as FloorType;
         AssertTrue(t is not null && !t.IsFoundationSlab, "non-foundation FloorType");
     }
+
+    [LiveTest]
+    public static void EnsureHostType_CreatesOnce(Document doc)
+    {
+        var a = SlopedRailingFactory.EnsureHostTypeId(doc);
+        var b = SlopedRailingFactory.EnsureHostTypeId(doc);
+        AssertTrue(a == b, "same id on second call");
+        var ft = (FloorType)doc.GetElement(a);
+        var cs = ft.GetCompoundStructure();
+        AssertNear(CompoundStructure.GetMinimumLayerThickness(), cs.GetWidth(), 1e-9, "width");
+        var mat = (Material)doc.GetElement(cs.GetMaterialId(0));
+        AssertTrue(mat.Name == SlopedRailingFactory.HostMaterialName, $"material name '{mat.Name}'");
+        AssertTrue(mat.Transparency == 100, $"transparency {mat.Transparency}");
+        var count = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>()
+            .Count(t => t.Name == SlopedRailingFactory.HostTypeName);
+        AssertTrue(count == 1, $"floor types named host: {count}");
+    }
+
+    [LiveTest]
+    public static void EnsureHostType_ReusesExistingMaterial(Document doc)
+    {
+        var m = Material.Create(doc, SlopedRailingFactory.HostMaterialName);
+        var id = SlopedRailingFactory.EnsureHostTypeId(doc);
+        var cs = ((FloorType)doc.GetElement(id)).GetCompoundStructure();
+        AssertTrue(cs.GetMaterialId(0) == m, "uses the existing material");
+        var count = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
+            .Count(x => x.Name == SlopedRailingFactory.HostMaterialName);
+        AssertTrue(count == 1, $"materials named host: {count}");
+    }
+
+    [LiveTest]
+    public static void Sloped_Straight_DidHostType(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false)
+            with { HostTypeId = SlopedRailingFactory.EnsureHostTypeId(doc) };
+        var (r, host, bb) = Build(doc, spec);
+        AssertNear(1000 + h, MaxMm(bb, level), Tol, "max Z");
+        AssertTrue(r.HostId == host.Id, "railing host");
+    }
 }
