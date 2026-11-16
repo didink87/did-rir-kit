@@ -7,6 +7,7 @@ using Grasshopper.Kernel.Parameters;
 using Rhino.Geometry;
 using RhinoInside.Revit.Convert.Geometry;
 using RhinoInside.Revit.GH.Components;
+using RhinoInside.Revit.GH.Exceptions;
 using ARDB = Autodesk.Revit.DB;
 using GhInputs = DID.RirKit.GH.Support.Inputs;
 using RirParams = RhinoInside.Revit.GH.Parameters;
@@ -141,16 +142,16 @@ public class AddPipe : ElementTrackerComponent
                 if (!GhInputs.TryGet<Curve>(this, DA, "Curve", out var curve)) return null!;
 
                 if (!Conversions.TryGetLine(curve, Tolerances.Vertex(document), out var line))
-                    throw new ArgumentException("Curve must be a straight line. Use 'Split Pipe Curves' to break polylines into segments.", "Curve");
+                    throw new RuntimeException("Curve must be a straight line. Use 'Split Pipe Curves' to break polylines into segments.");
                 if (line.Length < Tolerances.ShortCurve(document))
-                    throw new ArgumentException("Curve is too short to become a pipe.", "Curve");
+                    throw new RuntimeException("Curve is too short to become a pipe.");
 
                 // System type
                 ARDB.Plumbing.PipingSystemType systemType;
                 if (GhInputs.TryGet<RirTypes.ElementType>(this, DA, "System Type", out var systemGoo))
                 {
                     systemType = systemGoo.Value as ARDB.Plumbing.PipingSystemType ??
-                        throw new ArgumentException($"System Type '{systemGoo.Nomen}' is not a piping system type.", "System Type");
+                        throw new RuntimeException($"System Type '{systemGoo.Nomen}' is not a piping system type.");
                 }
                 else
                 {
@@ -159,7 +160,7 @@ public class AddPipe : ElementTrackerComponent
                         .Cast<ARDB.Plumbing.PipingSystemType>()
                         .OrderBy(t => t.Name, StringComparer.CurrentCulture)
                         .FirstOrDefault() ??
-                        throw new ArgumentException("The document has no piping system type. Add one in Revit or connect 'System Type'.", "System Type");
+                        throw new RuntimeException("The document has no piping system type. Add one in Revit or connect 'System Type'.");
 
                     if (!systemRemarkAdded)
                     {
@@ -173,12 +174,12 @@ public class AddPipe : ElementTrackerComponent
                 if (GhInputs.TryGet<RirTypes.ElementType>(this, DA, "Pipe Type", out var pipeTypeGoo))
                 {
                     pipeType = pipeTypeGoo.Value as ARDB.Plumbing.PipeType ??
-                        throw new ArgumentException($"Pipe Type '{pipeTypeGoo.Nomen}' is not a pipe type.", "Pipe Type");
+                        throw new RuntimeException($"Pipe Type '{pipeTypeGoo.Nomen}' is not a pipe type.");
                 }
                 else
                 {
                     pipeType = document.GetElement(document.GetDefaultElementTypeId(ARDB.ElementTypeGroup.PipeType)) as ARDB.Plumbing.PipeType ??
-                        throw new ArgumentException("The document has no default pipe type. Connect 'Pipe Type'.", "Pipe Type");
+                        throw new RuntimeException("The document has no default pipe type. Connect 'Pipe Type'.");
                 }
 
                 // Diameter: Rhino model units -> feet
@@ -186,7 +187,7 @@ public class AddPipe : ElementTrackerComponent
                 if (GhInputs.TryGet(this, DA, "Diameter", out double d))
                 {
                     if (!(d > 0.0))
-                        throw new ArgumentException("Diameter must be greater than zero.", "Diameter");
+                        throw new RuntimeException("Diameter must be greater than zero.");
 
                     diameter = GeometryEncoder.ToInternalLength(d);
                     if (PipeFactory.CheckDiameter(pipeType, diameter.Value) is string warning)
@@ -206,7 +207,7 @@ public class AddPipe : ElementTrackerComponent
                     var levels = collector.OfClass(typeof(ARDB.Level)).Cast<ARDB.Level>().OrderBy(l => l.Elevation).ToList();
                     level = levels.LastOrDefault(l => l.Elevation <= lowestZ + document.Application.VertexTolerance) ??
                         levels.FirstOrDefault() ??
-                        throw new ArgumentException("The document has no levels. Add one in Revit or connect 'Level'.", "Level");
+                        throw new RuntimeException("The document has no levels. Add one in Revit or connect 'Level'.");
                 }
 
                 var spec = new PipeSpec

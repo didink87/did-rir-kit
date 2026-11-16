@@ -93,16 +93,37 @@ public class SplitPipeCurves : Component
         lines = new List<Line>();
         if (curve is null || !curve.IsValid) return false;
 
-        IEnumerable<Curve> parts = curve is PolyCurve poly ? poly.DuplicateSegments() : new[] { curve };
-        if (curve is not PolyCurve && curve.TryGetPolyline(out Polyline polyline) && polyline.Count > 2)
-            parts = polyline.GetSegments().Select(s => (Curve) new LineCurve(s));
-
-        foreach (var part in parts)
-        {
-            if (!Conversions.TryGetLine(part, tolerance, out var line)) return false;
-            lines.Add(line);
-        }
+        if (!CollectLines(curve, tolerance, lines, 0)) return false;
 
         return lines.Count > 0;
+    }
+
+    /// <summary>Appends the straight segments of <paramref name="curve"/>; handles polylines, joined polylines and nested polycurves.</summary>
+    static bool CollectLines(Curve curve, double tolerance, List<Line> lines, int depth)
+    {
+        if (curve is null || !curve.IsValid || depth > 8) return false;
+
+        if (curve.TryGetPolyline(out Polyline polyline) && polyline.Count > 1)
+        {
+            foreach (var segment in polyline.GetSegments())
+            {
+                if (!segment.IsValid || segment.Length <= tolerance) return false;
+                lines.Add(segment);
+            }
+            return true;
+        }
+
+        if (curve is PolyCurve poly)
+        {
+            var nestedFree = (PolyCurve) poly.DuplicateCurve();
+            nestedFree.RemoveNesting();
+            foreach (var part in nestedFree.DuplicateSegments())
+                if (!CollectLines(part, tolerance, lines, depth + 1)) return false;
+            return true;
+        }
+
+        if (!Conversions.TryGetLine(curve, tolerance, out var line)) return false;
+        lines.Add(line);
+        return true;
     }
 }

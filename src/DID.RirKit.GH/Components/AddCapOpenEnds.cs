@@ -60,10 +60,13 @@ public class AddCapOpenEnds : ElementTrackerComponent
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-        if (!GhInputs.TryGet<RirTypes.Element>(this, DA, "Pipes", out var goo) || goo.Value is not ARDB.Plumbing.Pipe pipe)
-            return;
+        var valid = GhInputs.TryGet<RirTypes.Element>(this, DA, "Pipes", out var goo) && goo.Value is ARDB.Plumbing.Pipe;
+        var pipe = valid ? (ARDB.Plumbing.Pipe) goo!.Value! : null;
 
-        var doc = pipe.Document;
+        ARDB.Document doc;
+        if (pipe is not null) doc = pipe.Document;
+        else if (RirParams.Document.TryGetCurrentDocument(this, out var current)) doc = current.Value;
+        else return;
 
         UpdateDocument(doc, () =>
         {
@@ -71,7 +74,24 @@ public class AddCapOpenEnds : ElementTrackerComponent
             Params.ReadTrackedElement(_Caps_, doc, out ARDB.FamilyInstance? previousStart);
             Params.ReadTrackedElement(_Caps_, doc, out ARDB.FamilyInstance? previousEnd);
 
-            var caps = PipeCaps.CapOpenEnds(doc, pipe, new[] { previousStart, previousEnd });
+            if (pipe is null)
+            {
+                Params.WriteTrackedElement(_Caps_, doc, (ARDB.FamilyInstance?) null!);
+                Params.WriteTrackedElement(_Caps_, doc, (ARDB.FamilyInstance?) null!);
+                return;
+            }
+
+            ARDB.FamilyInstance?[] caps;
+            try
+            {
+                caps = PipeCaps.CapOpenEnds(doc, pipe, new[] { previousStart, previousEnd });
+            }
+            catch
+            {
+                Params.WriteTrackedElement(_Caps_, doc, (ARDB.FamilyInstance?) null!);
+                Params.WriteTrackedElement(_Caps_, doc, (ARDB.FamilyInstance?) null!);
+                throw;
+            }
 
             Params.WriteTrackedElement(_Caps_, doc, caps[0]!);
             Params.WriteTrackedElement(_Caps_, doc, caps[1]!);
