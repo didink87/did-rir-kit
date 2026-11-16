@@ -64,8 +64,10 @@ public static class SlopedRailingFactory
         var loops = new List<CurveLoop>();
         if (spec.Closed)
         {
-            loops.Add(LoopOf(left, minZ));
-            loops.Add(LoopOf(right, minZ));
+            // The outer boundary (larger plan area) goes first, the other edge is the hole.
+            var leftOuter = Math.Abs(Area(left)) >= Math.Abs(Area(right));
+            loops.Add(LoopOf(leftOuter ? left : right, minZ));
+            loops.Add(LoopOf(leftOuter ? right : left, minZ));
         }
         else
         {
@@ -109,22 +111,48 @@ public static class SlopedRailingFactory
         return railing;
     }
 
-    public static void Rehost(Railing railing, SlopedRailingSpec spec, Floor host)
+    /// <summary>
+    /// Moves a railing onto <paramref name="host"/> and applies the spec's type, level, path and signature.
+    /// Returns the railing, which can be a different element when the type change replaces it.
+    /// If a later step throws, the railing may be left unhosted: run this inside a transaction or
+    /// sub-transaction that is rolled back on failure.
+    /// </summary>
+    public static Railing Rehost(Railing railing, SlopedRailingSpec spec, Floor host)
     {
         var doc = railing.Document;
         var level = (Level)doc.GetElement(spec.LevelId);
-        if (railing.GetTypeId() != spec.RailingTypeId) railing.ChangeTypeId(spec.RailingTypeId);
+        if (railing.GetTypeId() != spec.RailingTypeId)
+        {
+            var newId = railing.ChangeTypeId(spec.RailingTypeId);
+            if (newId != ElementId.InvalidElementId && newId != railing.Id)
+                railing = (Railing)doc.GetElement(newId);
+        }
         // The base level parameter is read-only while the railing is hosted, so only touch it on change.
         var levelParam = railing.get_Parameter(BuiltInParameter.STAIRS_RAILING_BASE_LEVEL_PARAM);
-        if (levelParam is not null && levelParam.AsElementId() != spec.LevelId)
+        // (A hosted railing reads -1 from the parameter, so compare with Railing.LevelId.)
+        if (levelParam is not null && railing.LevelId != spec.LevelId)
         {
             railing.HostId = ElementId.InvalidElementId;
-            levelParam.Set(spec.LevelId);
+            if (!levelParam.Set(spec.LevelId))
+                throw new InvalidOperationException("Could not change the railing's base level.");
         }
         railing.SetPath(PathLoop(spec, level));
         railing.HostId = host.Id;
         RailingSource.Write(railing, spec.Signature);
         doc.Regenerate();
+        return railing;
+    }
+
+    private static double Area(IReadOnlyList<Vec3> pts)
+    {
+        double a = 0;
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var p = pts[i];
+            var q = pts[(i + 1) % pts.Count];
+            a += p.X * q.Y - q.X * p.Y;
+        }
+        return a / 2;
     }
 
     private static CurveLoop PathLoop(SlopedRailingSpec spec, Level level)

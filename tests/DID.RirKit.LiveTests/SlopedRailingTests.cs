@@ -89,13 +89,30 @@ public static class SlopedRailingTests
     [LiveTest]
     public static void Sloped_Closed_Square(Document doc)
     {
+        var pts = new[] { P(0, 0, 0), P(3000, 0, 0), P(3000, 3000, 600), P(0, 3000, 600) };
+        ClosedSquareAsserts(doc, pts);
+    }
+
+    [LiveTest]
+    public static void Sloped_Closed_Clockwise(Document doc)
+    {
+        var pts = new[] { P(0, 3000, 600), P(3000, 3000, 600), P(3000, 0, 0), P(0, 0, 0) };
+        ClosedSquareAsserts(doc, pts);
+    }
+
+    private static void ClosedSquareAsserts(Document doc, XYZ[] pts)
+    {
         var level = AnyLevel(doc);
         var h = FlatHeightMm(doc, level);
-        var pts = new[] { P(0, 0, 0), P(3000, 0, 0), P(3000, 3000, 600), P(0, 3000, 600) };
         var spec = Spec(doc, level, pts, true);
         var (r, host, bb) = Build(doc, spec);
         AssertTrue(r.IsValidObject && host.IsValidObject, "railing and host valid");
         AssertNear(600 + h, MaxMm(bb, level), Tol, "max Z");
+        AssertNear(0, MinMm(bb, level), Tol, "min Z");
+        var verts = host.GetSlabShapeEditor().SlabShapeVertices.Cast<SlabShapeVertex>().ToList();
+        AssertTrue(verts.Count == 8, $"host should have 8 shape vertices, had {verts.Count}");
+        AssertNear(0, (verts.Min(v => v.Position.Z) - level.Elevation) * Mm, Tol, "host min vertex Z");
+        AssertNear(600, (verts.Max(v => v.Position.Z) - level.Elevation) * Mm, Tol, "host max vertex Z");
     }
 
     [LiveTest]
@@ -117,11 +134,41 @@ public static class SlopedRailingTests
         var (r, a, _) = Build(doc, specA);
         var specB = Spec(doc, level, new[] { P(2000, 0, 0), P(2000, 5000, 800) }, false);
         var b = SlopedRailingFactory.CreateHost(doc, specB);
-        SlopedRailingFactory.Rehost(r, specB, b);
+        r = SlopedRailingFactory.Rehost(r, specB, b);
         doc.Delete(a.Id);
         doc.Regenerate();
         AssertTrue(r.IsValidObject, "railing survives deleting the old host");
         AssertTrue(r.HostId == b.Id, "railing hosted on B");
+    }
+
+    [LiveTest]
+    public static void Rehost_ChangesLevel(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var level2 = Level.Create(doc, level.Elevation + 3000 / Mm);
+        var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
+        var (r, _, _) = Build(doc, specA);
+        var specB = specA with { LevelId = level2.Id };
+        var b = SlopedRailingFactory.CreateHost(doc, specB);
+        r = SlopedRailingFactory.Rehost(r, specB, b);
+        // The base level parameter reads -1 while hosted; Railing.LevelId carries the real level.
+        AssertTrue(r.LevelId == level2.Id, "base level is level 2");
+        AssertTrue(r.HostId == b.Id, "railing hosted on new host");
+    }
+
+    [LiveTest]
+    public static void Rehost_ChangesType(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
+        var (r, _, _) = Build(doc, specA);
+        var t900 = RailingTypeNamed(doc, "900mm").Id;
+        var specB = specA with { RailingTypeId = t900 };
+        var b = SlopedRailingFactory.CreateHost(doc, specB);
+        r = SlopedRailingFactory.Rehost(r, specB, b);
+        AssertTrue(r.IsValidObject, "returned railing valid");
+        AssertTrue(r.GetTypeId() == t900, "type is 900mm");
+        AssertTrue(r.HostId == b.Id, "railing hosted on new host");
     }
 
     [LiveTest]
