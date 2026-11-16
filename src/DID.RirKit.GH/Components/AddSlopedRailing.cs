@@ -95,10 +95,10 @@ public class AddSlopedRailing : ElementTrackerComponent
             {
                 Name = "Host Type",
                 NickName = "HT",
-                Description = "Floor type of the host strip. Empty uses the thinnest floor type",
+                Description = "Floor type of the host strip. Empty uses 'DID Railing Host' (0.8 mm, transparent), created automatically",
                 Optional = true,
                 SelectedBuiltInCategory = ARDB.BuiltInCategory.OST_Floors
-            }, ParamRelevance.Occasional
+            }, ParamRelevance.Primary
         ),
         new ParamDefinition
         (
@@ -215,9 +215,8 @@ public class AddSlopedRailing : ElementTrackerComponent
             }
             else
             {
-                hostTypeId = SlopedRailingFactory.ThinnestFloorTypeId(document);
-                if (hostTypeId == ARDB.ElementId.InvalidElementId)
-                    throw new RuntimeException("The document has no floor type for the host strip.");
+                try { hostTypeId = SlopedRailingFactory.EnsureHostTypeId(document); }
+                catch (InvalidOperationException e) { throw new RuntimeException(e.Message); }
             }
 
             // Level, nearest to the lowest point of the curve (Rhino model units)

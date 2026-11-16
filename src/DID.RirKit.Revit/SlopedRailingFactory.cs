@@ -19,6 +19,44 @@ public sealed record SlopedRailingSpec(
 public static class SlopedRailingFactory
 {
     public const string HostComment = "DID Sloped Railing host";
+    public const string HostTypeName = "DID Railing Host";
+    public const string HostMaterialName = "DID Railing Host";
+
+    /// <summary>
+    /// Returns the floor type named <see cref="HostTypeName"/>, creating it (and its transparent material) when missing.
+    /// Needs an open transaction. A floor cannot be empty, so the type is a single layer of Revit's minimum thickness.
+    /// </summary>
+    public static ElementId EnsureHostTypeId(Document doc)
+    {
+        var existing = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>()
+            .FirstOrDefault(t => t.Name == HostTypeName);
+        if (existing is not null) return existing.Id;
+
+        var baseType = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>()
+            .Where(t => !t.IsFoundationSlab && t.GetCompoundStructure() is not null)
+            .OrderBy(t => t.Name, StringComparer.Ordinal).FirstOrDefault()
+            ?? throw new InvalidOperationException($"The document has no floor type to base '{HostTypeName}' on.");
+
+        var material = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
+            .FirstOrDefault(m => m.Name == HostMaterialName);
+        ElementId materialId;
+        if (material is not null) materialId = material.Id;
+        else
+        {
+            materialId = Material.Create(doc, HostMaterialName);
+            ((Material)doc.GetElement(materialId)).Transparency = 100;
+        }
+
+        var type = (FloorType)baseType.Duplicate(HostTypeName);
+        var cs = type.GetCompoundStructure();
+        cs.SetLayers(new List<CompoundStructureLayer>
+        {
+            new(CompoundStructure.GetMinimumLayerThickness(), MaterialFunctionAssignment.Structure, materialId)
+        });
+        cs.StructuralMaterialIndex = 0;
+        type.SetCompoundStructure(cs);
+        return type.Id;
+    }
 
     public static ElementId DefaultRailingTypeId(Document doc)
     {

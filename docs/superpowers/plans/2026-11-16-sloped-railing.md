@@ -309,3 +309,43 @@ Sama seperti versi lama: butuh `deploy.ps1` + Loader dari Task 11 RIR Kit; Revit
 ### Task 6: Uji ujung-ke-ujung di Grasshopper
 
 Seperti Task 5 lama, dengan penyesuaian: periksa juga output `Host` (lantai strip, komentar `"DID Sloped Railing host"`); geser kurva → ElementId **railing** tetap, host berganti, tidak ada host yatim (jumlah lantai berkomentar host = jumlah railing); heliks > 1 putaran → pesan overlap.
+
+---
+
+### Task 7: Tipe host bawaan "DID Railing Host" dan input Host Type terlihat
+
+**Model:** Sonnet 5.5
+
+Permintaan user 2026-11-16: input pemilihan tipe lantai host terlihat di komponen, dan tipe lantai "kosong" bawaan yang otomatis masuk ke Revit saat komponen dipakai. Lantai adalah system family (tidak bisa `.rfa` dan tidak bisa tanpa geometri), jadi "kosong" = satu lapis setebal minimum Revit dengan material transparan.
+
+**Bukti uji controller (dokumen `repit`, di-rollback):** `CompoundStructure.CreateSingleLayerCompoundStructure` ditolak ("wrong EndCap condition"). Yang berhasil: `ft = (FloorType)baseType.Duplicate(name)`; `cs = ft.GetCompoundStructure()`; `cs.SetLayers([new CompoundStructureLayer(CompoundStructure.GetMinimumLayerThickness(), MaterialFunctionAssignment.Structure, materialId)])`; `cs.StructuralMaterialIndex = 0`; `ft.SetCompoundStructure(cs)` → tebal 0,794 mm. `Material.Create(doc, name)` + `Transparency = 100`. Strip host dengan tipe itu: bbox lantai −0,8..1000 mm, railing ber-host 0..2100 mm (ikut miring), volume 0,00 m³.
+
+**Files:**
+- Modify: `src/DID.RirKit.Revit/SlopedRailingFactory.cs`
+- Modify: `src/DID.RirKit.GH/Components/AddSlopedRailing.cs`
+- Modify: `tests/DID.RirKit.LiveTests/SlopedRailingTests.cs`
+- Modify: `docs/PRINSIP-RIR.md` §6 `### Railing` (butir baru bertanda **[U]**: cara membuat tipe lantai satu lapis tipis, EndCap error pada `CreateSingleLayerCompoundStructure`)
+
+**Interfaces:**
+- Produces (namespace `DID.RirKit.Revit`):
+  ```csharp
+  public const string HostTypeName = "DID Railing Host";
+  public const string HostMaterialName = "DID Railing Host";
+  // Returns the FloorType named HostTypeName, creating it (and its material) when missing. Needs an open transaction.
+  // Creation: material = existing Material named HostMaterialName, else Material.Create + Transparency = 100;
+  // base type = first non-foundation FloorType with a compound structure, by Name Ordinal; Duplicate(HostTypeName);
+  // single Structure layer of CompoundStructure.GetMinimumLayerThickness() with that material; StructuralMaterialIndex = 0.
+  // No suitable base type → InvalidOperationException("The document has no floor type to base 'DID Railing Host' on.").
+  public static ElementId EnsureHostTypeId(Document doc);
+  ```
+- GH `AddSlopedRailing`: input `Host Type` relevansi **Primary** (bukan Occasional), deskripsi `"Floor type of the host strip. Empty uses 'DID Railing Host' (0.8 mm, transparent), created automatically"`. Bila kosong → `SlopedRailingFactory.EnsureHostTypeId(document)` (dipanggil di dalam `UpdateDocument`, sebelum tanda tangan dihitung). `ThinnestFloorTypeId` tidak lagi dipakai komponen tetapi tetap ada.
+
+- [ ] **Step 1: Tulis uji langsung yang gagal:**
+  - `EnsureHostType_CreatesOnce`: panggil dua kali → Id sama; `GetCompoundStructure().GetWidth()` ≈ `GetMinimumLayerThickness()` (1e-9 ft); material lapis 0 bernama `"DID Railing Host"` dengan `Transparency == 100`; jumlah FloorType bernama `"DID Railing Host"` = 1.
+  - `EnsureHostType_ReusesExistingMaterial`: buat material `"DID Railing Host"` lebih dulu → `EnsureHostTypeId` memakainya (tidak membuat material kedua).
+  - `Sloped_Straight_DidHostType`: seperti `Sloped_Straight_FollowsRise` tetapi `HostTypeId = EnsureHostTypeId(doc)` → asersi sama.
+- [ ] **Step 2:** `tools/live-test.ps1 -Filter EnsureHostType` → gagal build.
+- [ ] **Step 3:** Implementasikan `EnsureHostTypeId` dan perubahan GH; perbarui PRINSIP.
+- [ ] **Step 4:** Jalankan filter `EnsureHostType` dan `Sloped_` lewat Revit MCP → semua PASS; lalu seluruh uji langsung → tidak ada regresi; jumlah `Railing`, `Floor`, `FloorType`, `Material` sebelum = sesudah.
+- [ ] **Step 5:** `dotnet build DID.RirKit.sln -c Release` → 0 error; `dotnet test tests/DID.RirKit.Core.Tests` → lulus.
+- [ ] **Step 6: Commit** `feat: default 'DID Railing Host' floor type, visible Host Type input`.
