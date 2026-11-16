@@ -121,6 +121,17 @@ Grasshopper.Kernel.GH_Component
 16. Aturan routing preference bisa dihapus dari tipe duplikat (`RoutingPreferenceManager.RemoveRule(group, index)`) di dalam `SubTransaction` yang di-rollback; tipe dan aturannya ikut hilang [U]. Di `Project1` ke-12 pipe type ber-PreferredJunctionType `Tee`; lima tipe RUCIKA (KELEN GREEN PPR PN 10/16/20, U-PVC STANDARD AW, JIS VP/AW) tidak punya aturan Crosses.
 17. Konten vendor bisa punya **connector cadangan** yang tidak tersambung: elbow RUCIKA `ELBOW AW` punya 3 connector End (Round, DomainPiping); dua di antaranya punya origin **dan** arah `CoordinateSystem.BasisZ` identik, dan Revit menyambung salah satu saja (kadang yang ber-Id lebih kecil, kadang yang lebih besar), sehingga satu selalu bebas. `TEE AW` tidak punya cadangan. Saat menilai "sambungan sudah benar", connector bebas hanya boleh diabaikan bila ia cadangan sejati (origin dan arah sama dengan connector lain yang tersambung pada fitting yang sama, toleransi 1e-6 ft); connector bebas lain (cabang tee yang pipanya dihapus, sisi reducer yang lepas, lengan cross) berarti fitting itu milik bentuk joint lain dan harus dibuat ulang [U]. PartType semua family di aturan routing ke-12 pipe type `Project1` sesuai jenisnya (termasuk `Y-BRANCH D` = Tee, `Bend Double` = Tee), tetapi fitting utama tetap dipilih secara struktural (PartType cocok → connector tersambung terbanyak → bukan adaptor lurus dua arah seperti reducer → ElementId terkecil) agar family dengan PartType lain tetap dikenali.
 
+### Railing
+
+1. `Railing.Create(doc, CurveLoop, railingTypeId, baseLevelId)` **menolak jalur 3D**: kurva dengan selisih Z >= 1 mm (garis miring, busur miring, polyline heliks, jalur campuran, jalur di bawah level yang miring) melempar `ArgumentException` "The curveLoop must be a single connected path, located on the same horizontal plane and defined using lines or arcs only..." Selisih Z 0,1 mm masih diterima [U, Revit 2026].
+2. `Railing.SetPath` dengan jalur miring melempar `ArgumentException` yang sama [U].
+3. Jalur datar pada Z konstan apa pun (+500, -500, 2000 mm) diterima, tetapi **Z kurva diabaikan**: `GetPath()` selalu terbaca pada elevasi base level (0 relatif level) dan railing berdiri di elevasi level. `SetPath` dengan jalur datar di Z lain tidak menggeser railing [U]. Ketinggian railing hanya ditentukan oleh base level dan `STAIRS_RAILING_HEIGHT_OFFSET`.
+4. `STAIRS_RAILING_HEIGHT_OFFSET` menggeser seluruh railing naik sebesar nilainya (offset 300 mm: bbox 0..1100 menjadi 300..1400; `GetPath()` tetap terbaca 0). `STAIRS_RAILING_BASE_LEVEL_PARAM` berisi Id base level [U]. bbox railing sudah termasuk tinggi rail (tipe "1100mm": Max.Z = 1100 mm di atas jalur), jadi jangan dipakai sebagai Z jalur.
+5. Busur miring ditolak; busur horizontal diterima [U]. Jalur tertutup datar (persegi 3000x3000 -> 4 kurva) diterima [U].
+6. Railing sloped sungguhan di Revit hanya muncul lewat host (tangga/ramp) atau family; dengan API `Create` jalur bebas, railing selalu datar [U].
+7. Tipe railing bawaan: `GetDefaultElementTypeId(ElementTypeGroup.StairsRailingType)`; di `Project1` = 399640 "1000mm Exterior Railing". Semua `RailingType` ber-`FamilyName` "Railing" (21 tipe) [U].
+8. `Add Railing` RIR 1.35 (`RailingByCurve`) memanggil `curve.ProjectToPlane(levelPlane)`, jadi railing-nya selalu datar; kode `AddRailing.cs` upstream melakukan hal yang sama [S].
+
 ### Umum
 
 1. Elemen yang di-pin tidak bisa diubah geometrinya oleh pengguna secara tidak sengaja; RIR mem-pin elemen buatannya dan menghormati unpin sebagai tanda "jangan sentuh" [S].
