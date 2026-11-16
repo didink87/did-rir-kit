@@ -21,6 +21,8 @@ RIR memuat Rhino dan Grasshopper **ke dalam proses Revit.exe** [U]. Akibatnya:
 3. **Assembly terkunci dan tidak bisa dibongkar.** `.gha` yang sudah dimuat tidak bisa diganti tanpa menutup Revit [P]. Pengecualian yang berguna: assembly yang dimuat dengan `Assembly.Load(byte[])` tidak mengunci file dan boleh dimuat lagi dengan nama assembly berbeda — inilah dasar uji cepat tanpa restart.
 4. **Dua alat MCP berebut thread yang sama.** Memanggil Revit MCP dan Rhino MCP bersamaan membuat salah satunya timeout [U]. Panggil bergantian.
 5. **Urutan buka penting.** Jangan membuka editor Grasshopper sebelum RIR selesai memuat komponennya; komponen Revit bisa hilang sampai Revit di-restart. Revit harus berada di depan saat solve [P].
+6. **Plugin yang mereferensikan `RhinoInside.Revit.GH` harus dipasang di `%APPDATA%\Grasshopper\Libraries-Inside-Revit-<tahun>\`, bukan di `Libraries\`.** Di `Libraries\`, Grasshopper memeriksa `.gha` sebelum `RhinoInside.Revit.GH` termuat; `GH_ComponentServer.IsAssemblyCompatible` mengembalikan `false` dan plugin dilewati **tanpa error** (0 `LoadingExceptions`, assembly tetap termuat tetapi tidak terdaftar) [U, 2026-11-16]. RIR sendiri memuat semua `.gha` di folder `Libraries-Inside-Revit-<tahun>` (termasuk subfolder dan `.ghlink`) setelah komponennya, dan folder itu tidak dibaca Rhino mandiri [S, `RhinoInside.Revit/GH/Guest.cs` `GetAssembliesList`]. Jadi Loader terpisah tidak diperlukan; `deploy.ps1` memasang ke sana.
+7. File `.gha`/`.dll` yang sedang dimuat Revit tidak bisa ditimpa, tetapi **bisa di-rename**; Grasshopper tidak memuat file berakhiran `.old`. Ini memungkinkan deploy tanpa menutup Revit (versi baru aktif setelah restart) [U].
 
 ## 2. Satuan dan toleransi
 
@@ -164,7 +166,7 @@ API RIR berubah antarversi (contoh: 1.37 memakai `Parameters.Document.AddTarget(
 4. **Kriteria wajib setiap komponen pembuat elemen**: solve ulang tanpa perubahan input tidak mengubah ElementId apa pun.
 5. **Baca source RIR pada commit build yang terpasang** (`ProductVersion` DLL memuat hash commit). Dokumentasi tertinggal dari kode.
 6. **Sebelum membuat komponen, periksa upstream.** Add Floor (Sloped) ternyata sudah ada di RIR 1.37.
-7. Deploy `.gha` membutuhkan Revit dan Rhino ditutup [P].
+7. Deploy `.gha`: jalankan `deploy.ps1` (memasang ke `Libraries-Inside-Revit-2026`); boleh saat Revit terbuka, versi baru aktif setelah Revit dibuka ulang (lihat bagian 1).
 
 ## 9. Daftar periksa komponen baru
 
