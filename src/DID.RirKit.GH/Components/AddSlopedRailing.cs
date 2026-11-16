@@ -85,7 +85,7 @@ public class AddSlopedRailing : ElementTrackerComponent
             {
                 Name = "Host Width",
                 NickName = "W",
-                Description = "Width of the floor strip the railing is hosted on. Empty means 100 mm",
+                Description = "Total width of the floor strip the railing is hosted on. Empty means 100 mm",
                 Optional = true
             }, ParamRelevance.Occasional
         ),
@@ -187,7 +187,7 @@ public class AddSlopedRailing : ElementTrackerComponent
 
             // The railing path may not overlap itself in plan view.
             var plan = Curve.ProjectToPlane(curve, Plane.WorldXY);
-            if (plan is not null && Rhino.Geometry.Intersect.Intersection.CurveSelf(plan, tol).Count > 0)
+            if (plan is not null && Rhino.Geometry.Intersect.Intersection.CurveSelf(plan, Math.Max(tol, GhInputs.TryGet(this, DA, "Host Width", out double wChk) ? wChk : 0)).Count > 0)
                 throw new RuntimeException("Curve overlaps itself in plan. Split it into pieces that do not overlap in plan view.");
 
             // Railing type
@@ -225,6 +225,8 @@ public class AddSlopedRailing : ElementTrackerComponent
 
             // Host width (Rhino model units -> feet)
             var width = GhInputs.TryGet(this, DA, "Host Width", out double userWidth) ? userWidth : GeometryDecoder.ToModelLength(100 / 304.8);
+            if (!(width > 0))
+                throw new RuntimeException("Host Width must be greater than zero.");
             var halfWidth = GeometryEncoder.ToInternalLength(width) / 2.0;
 
             var center = points.Select(p => new ARDB.XYZ
@@ -248,6 +250,8 @@ public class AddSlopedRailing : ElementTrackerComponent
             if (SlopedRailingFactory.Validate(document, spec) is string message)
                 throw new RuntimeException(message);
 
+            var flipped = GhInputs.TryGet(this, DA, "Flipped", out bool f) && f;
+
             Railing rail;
             ARDB.Floor host;
             if
@@ -259,25 +263,33 @@ public class AddSlopedRailing : ElementTrackerComponent
             {
                 rail = oldRail;
                 host = oldHost;
+                if (flipped != rail.Flipped)
+                    rail.Flip();
             }
             else
             {
+                // Rebuild atomically: a failure must not leave a stray host strip or a half-moved railing.
+                var hadOldRail = oldRail is not null && oldRail.IsValidObject;
+                using var sub = new ARDB.SubTransaction(document);
+                sub.Start();
                 try
                 {
                     host = SlopedRailingFactory.CreateHost(document, spec);
-                    rail = oldRail is not null && oldRail.IsValidObject ?
-                        SlopedRailingFactory.Rehost(oldRail, spec, host) :
+                    rail = hadOldRail ?
+                        SlopedRailingFactory.Rehost(oldRail!, spec, host) :
                         SlopedRailingFactory.CreateRailing(document, spec, host);
+                    if (flipped != rail.Flipped)
+                        rail.Flip();
+                    sub.Commit();
                 }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+                catch (Exception e)
                 {
-                    throw new RuntimeException(e.Message);
+                    sub.RollBack();
+                    if (e is ArgumentException or InvalidOperationException)
+                        throw new RuntimeException(e.Message);
+                    throw;
                 }
             }
-
-            var flipped = GhInputs.TryGet(this, DA, "Flipped", out bool f) && f;
-            if (flipped != rail.Flipped)
-                rail.Flip();
 
             // Railing first, then host: the old host is deleted by tracking once the railing has moved off it.
             Params.WriteTrackedElement(_Railing_, document, rail);

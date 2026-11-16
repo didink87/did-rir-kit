@@ -14,6 +14,8 @@ public static class StripMath
     /// </summary>
     public static (Vec3[] Left, Vec3[] Right) Edges(IReadOnlyList<Vec3> center, double halfWidth, bool closed)
     {
+        if (!(halfWidth > 0))
+            throw new ArgumentException("Strip half width must be greater than zero.");
         var n = center.Count;
         if (closed ? n < 3 : n < 2)
             throw new ArgumentException(closed ? "A closed strip needs at least 3 points." : "A strip needs at least 2 points.");

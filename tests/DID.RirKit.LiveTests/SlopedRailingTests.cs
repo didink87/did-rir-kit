@@ -21,11 +21,11 @@ public static class SlopedRailingTests
             SlopedRailingFactory.ThinnestFloorTypeId(doc), level.Id, sig);
 
     // Height of the same railing type created flat.
-    private static double FlatHeightMm(Document doc, Level level)
+    private static double FlatHeightMm(Document doc, Level level, string typeName = "1100mm")
     {
         var loop = new CurveLoop();
         loop.Append(Line.CreateBound(new XYZ(50, 50, level.Elevation), new XYZ(50, 60, level.Elevation)));
-        var r = Railing.Create(doc, loop, RailingTypeNamed(doc, "1100mm").Id, level.Id);
+        var r = Railing.Create(doc, loop, RailingTypeNamed(doc, typeName).Id, level.Id);
         doc.Regenerate();
         var bb = r.get_BoundingBox(null);
         var h = (bb.Max.Z - level.Elevation) * Mm;
@@ -61,6 +61,17 @@ public static class SlopedRailingTests
         var level = AnyLevel(doc);
         var h = FlatHeightMm(doc, level);
         var spec = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
+        var (r, host, bb) = Build(doc, spec);
+        AssertNear(1000 + h, MaxMm(bb, level), Tol, "max Z");
+        AssertTrue(r.HostId == host.Id, "railing host");
+    }
+
+    [LiveTest]
+    public static void Sloped_Straight_DefaultWidth(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        var spec = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false) with { HalfWidth = 50 / Mm };
         var (r, host, bb) = Build(doc, spec);
         AssertNear(1000 + h, MaxMm(bb, level), Tol, "max Z");
         AssertTrue(r.HostId == host.Id, "railing host");
@@ -130,6 +141,7 @@ public static class SlopedRailingTests
     public static void Rehost_KeepsRailing_WhenOldHostDeleted(Document doc)
     {
         var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
         var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
         var (r, a, _) = Build(doc, specA);
         var specB = Spec(doc, level, new[] { P(2000, 0, 0), P(2000, 5000, 800) }, false);
@@ -139,12 +151,14 @@ public static class SlopedRailingTests
         doc.Regenerate();
         AssertTrue(r.IsValidObject, "railing survives deleting the old host");
         AssertTrue(r.HostId == b.Id, "railing hosted on B");
+        AssertNear(800 + h, MaxMm(r.get_BoundingBox(null), level), Tol, "max Z after rehost");
     }
 
     [LiveTest]
     public static void Rehost_ChangesLevel(Document doc)
     {
         var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
         var level2 = Level.Create(doc, level.Elevation + 3000 / Mm);
         var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
         var (r, _, _) = Build(doc, specA);
@@ -154,6 +168,8 @@ public static class SlopedRailingTests
         // The base level parameter reads -1 while hosted; Railing.LevelId carries the real level.
         AssertTrue(r.LevelId == level2.Id, "base level is level 2");
         AssertTrue(r.HostId == b.Id, "railing hosted on new host");
+        doc.Regenerate();
+        AssertNear(1000 + h, MaxMm(r.get_BoundingBox(null), level), Tol, "max Z after rehost");
     }
 
     [LiveTest]
@@ -169,6 +185,9 @@ public static class SlopedRailingTests
         AssertTrue(r.IsValidObject, "returned railing valid");
         AssertTrue(r.GetTypeId() == t900, "type is 900mm");
         AssertTrue(r.HostId == b.Id, "railing hosted on new host");
+        doc.Regenerate();
+        var h900 = FlatHeightMm(doc, level, "900mm");
+        AssertNear(1000 + h900, MaxMm(r.get_BoundingBox(null), level), Tol, "max Z after rehost");
     }
 
     [LiveTest]

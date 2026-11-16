@@ -55,6 +55,16 @@ public class StripMathTests
         Assert.Equal("Segment 0 has no length in plan.", ex.Message);
     }
 
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    public void Edges_NonPositiveHalfWidth_Throws(double halfWidth)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => StripMath.Edges(new[] { V(0, 0, 0), V(10, 0, 0) }, halfWidth, false));
+        Assert.Equal("Strip half width must be greater than zero.", ex.Message);
+    }
+
     [Fact]
     public void Edges_TooFewPoints_Throws()
     {
