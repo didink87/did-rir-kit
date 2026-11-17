@@ -44,6 +44,17 @@ public static class SlopeMath
             var e = vertices[1] - vertices[0];
             var dir = new Vec3(-e.Y, e.X, 0).Unit();
             if (dir == Vec3.Zero) dir = new Vec3(0, 1, 0);
+
+            // Point into the loop whatever its orientation: the region lies on the side farther from the first edge.
+            double ahead = 0.0, behind = 0.0;
+            foreach (var v in vertices)
+            {
+                var t = (v - vertices[0]).Dot(dir);
+                if (t > ahead) ahead = t;
+                if (t < behind) behind = t;
+            }
+            if (-behind > ahead) dir = dir * -1.0;
+
             var span = Math.Max(Span(vertices, dir), 1.0);
             return new Segment3(vertices[0], vertices[0] + dir * span);
         }

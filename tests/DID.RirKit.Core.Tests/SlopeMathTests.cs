@@ -28,5 +28,19 @@ public class SlopeMathTests
         Assert.Equal(0.0, a.B.Z - a.A.Z, 12);
         Assert.Equal(4.0, a.Length, 9);
     }
+    // Found live in Task 12: a clockwise flat loop sent the arrow outward, so the floor sloped down away from its own region.
+    [Fact] public void ArrowAcross_FlatRect_Clockwise_PointsInward()
+    {
+        var v = new Vec3[] { new(0, 0, 0), new(0, 4, 0), new(10, 4, 0), new(10, 0, 0) };
+        var a = SlopeMath.ArrowAcross(v, Vec3.UnitZ, 1e-9);
+        Assert.Equal(new Vec3(0, 0, 0), a.A);
+        Assert.Equal(new Vec3(10, 0, 0), a.B);
+    }
+    [Fact] public void ArrowAcross_FlatRect_CounterClockwise_PointsInward()
+    {
+        var v = new Vec3[] { new(0, 0, 0), new(10, 0, 0), new(10, 4, 0), new(0, 4, 0) };
+        var a = SlopeMath.ArrowAcross(v, Vec3.UnitZ, 1e-9);
+        Assert.Equal(new Vec3(0, 4, 0), a.B);
+    }
     [Fact] public void IsVertical_WallPlane() => Assert.True(SlopeMath.IsVertical(new Vec3(1, 0, 0), 1e-9));
 }
