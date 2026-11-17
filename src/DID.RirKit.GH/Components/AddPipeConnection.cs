@@ -239,7 +239,6 @@ public class AddPipeConnection : ElementTrackerComponent
             AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"{unsupported} joint{(unsupported == 1 ? " is" : "s are")} not supported and got no fitting. See Details.");
     }
 
-
     /// <summary>
     /// Pipes of <paramref name="doc"/> in input order, each once. Nulls, non-pipes, pipes of another
     /// document and repeats are dropped with one warning per kind giving the count.

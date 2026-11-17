@@ -161,7 +161,7 @@ Ends connected to another element are left alone. The cap family comes from the 
 4. *Split Pipe Curves* (Curves) splits at junctions. One output branch per input curve, so the attributes stay paired with their curve.
 5. *Add Pipe*: Curve, System Type, Pipe Type, Diameter. Result: one pipe per segment.
 6. *Add Pipe Connection*: Pipes from step 5. Result: fittings, plus the message `Elbow n, Tee n, ...`.
-7. Optionally *Add Cap Open Ends* on the same pipes.
+7. Optionally *Add Cap Open Ends* on the same pipes. Grasshopper solves components that hang off the same output in canvas order, so place *Add Cap Open Ends* after *Add Pipe Connection* on the canvas (or recompute once); otherwise the caps can be one solve behind the fittings.
 
 `samples/make-sample-network.py` builds a ready test network (see `samples/README.md`).
 
@@ -176,7 +176,7 @@ Ends connected to another element are left alone. The cap family comes from the 
 | `Curve N is not straight and was skipped.` (Split Pipe Curves) | Only straight segments become pipes. Approximate the arc with a polyline |
 | `Curve must be a straight line.` / `Curve is too short to become a pipe.` (Add Pipe) | Use Split Pipe Curves first; check the curve against Revit's short-curve tolerance |
 | `Diameter N mm is not in the size table of pipe type 'X'. Nearest size: M mm.` | Warning only: the pipe is made with the exact diameter, but fittings may fail. Use a listed size |
-| `Pipe type 'X' has no <Elbow/Junction/Cross/Transition/Cap> rule in its Routing Preferences.` | Add the rule in Revit (Edit Type, Routing Preferences). See troubleshooting below |
+| `Pipe type 'X' has no <Elbow/Junction/Cross/Transition/Union> rule in its Routing Preferences.` | Add the rule in Revit (Edit Type, Routing Preferences). See troubleshooting below. A missing Caps rule has no preflight message; it surfaces as Revit's own error from Add Cap Open Ends |
 | `N joint(s) is/are not supported and got no fitting. See Details.` (Add Pipe Connection) | Five or more pipe ends at one point, or another shape the kit does not handle; read the matching Details line |
 | `N item(s) is/are not a pipe and was/were ignored.` | Something other than a Revit pipe is wired to Pipes; remove it |
 | `N pipe(s) belong(s) to another document and was/were ignored. Connect 'Document' to choose the target document.` | The pipes are from a different Revit document than the target |
@@ -199,6 +199,7 @@ Ends connected to another element are left alone. The cap family comes from the 
 - Pipes are straight lines only. No duct, conduit, cable tray, flex pipe, no pipe slope for drainage.
 - Add Floor (Sloped): no `SlabShapeEditor` shape points, no "Slope %" input. Boundaries that change topology between solves create a new floor.
 - Add Cap Open Ends takes one pipe per iteration and tracks two cap positions per pipe.
+- Add Pipe Connection keeps only fittings it created itself. On the first solve over pipes that already have fittings (made in Revit or by another component), those fittings are deleted and recreated from the pipe type's Routing Preferences families.
 - Plugin errors on load: if the components do not appear, check the file is in `Libraries-Inside-Revit-2026\DID-RirKit` and not in `Libraries`.
 - Deleting a floor strip deletes the railing hosted on it; the Railing component moves the railing to the new strip before removing the old one.
 - Tested only on Revit 2026, RIR 1.35, Rhino 8.24.

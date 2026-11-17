@@ -12,24 +12,26 @@ public static class RoutingPreflight
     /// <paramref name="kind"/>, or when the kind needs no fitting (OpenEnd, Unsupported). Otherwise a
     /// message such as "Pipe type 'Default' has no Elbow rule in its Routing Preferences."
     /// Mapping: Elbow→Elbows, Tee→Junctions (PreferredJunctionType must be Tee), Cross→Crosses,
-    /// Transition→Transitions, Union→Unions.
+    /// Transition→Transitions, Union→Unions. The message names the group as the Routing Preferences
+    /// dialog does (Elbow, Junction, Cross, Transition, Union).
     /// </summary>
     public static string? Check(PipeType type, JointKind kind)
     {
         RoutingPreferenceRuleGroupType group;
+        string groupName;
         switch (kind)
         {
-            case JointKind.Elbow: group = RoutingPreferenceRuleGroupType.Elbows; break;
-            case JointKind.Tee: group = RoutingPreferenceRuleGroupType.Junctions; break;
-            case JointKind.Cross: group = RoutingPreferenceRuleGroupType.Crosses; break;
-            case JointKind.Transition: group = RoutingPreferenceRuleGroupType.Transitions; break;
-            case JointKind.Union: group = RoutingPreferenceRuleGroupType.Unions; break;
+            case JointKind.Elbow: group = RoutingPreferenceRuleGroupType.Elbows; groupName = "Elbow"; break;
+            case JointKind.Tee: group = RoutingPreferenceRuleGroupType.Junctions; groupName = "Junction"; break;
+            case JointKind.Cross: group = RoutingPreferenceRuleGroupType.Crosses; groupName = "Cross"; break;
+            case JointKind.Transition: group = RoutingPreferenceRuleGroupType.Transitions; groupName = "Transition"; break;
+            case JointKind.Union: group = RoutingPreferenceRuleGroupType.Unions; groupName = "Union"; break;
             default: return null;
         }
 
         var manager = type.RoutingPreferenceManager;
         if (!HasFittingRule(type.Document, manager, group))
-            return $"Pipe type '{type.Name}' has no {kind} rule in its Routing Preferences.";
+            return $"Pipe type '{type.Name}' has no {groupName} rule in its Routing Preferences.";
 
         if (kind == JointKind.Tee && manager.PreferredJunctionType != PreferredJunctionType.Tee)
             return $"Pipe type '{type.Name}' prefers {manager.PreferredJunctionType} junctions; " +
