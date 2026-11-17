@@ -139,9 +139,15 @@ public static class PipeJoiner
         };
         doc.Regenerate();
 
-        var main = FindExisting(joint, pipes) ?? created;
-        return new JoinResult(main, Detail(joint, ReducerCount(joint, pipes)), false);
+        // A created fitting that the exact-chain check rejects (e.g. an unexpected spare connector) is
+        // still returned, but marked: the next solve will not recognise it and will recreate it.
+        var main = FindExisting(joint, pipes);
+        if (main is not null) return new JoinResult(main, Detail(joint, ReducerCount(joint, pipes)), false);
+        return new JoinResult(created, Detail(joint, 0) + " · not verified", false);
     }
+
+    /// <summary>"Kind @ (x, y, z) mm · pipes a, b": the joint as shown in details and messages.</summary>
+    public static string Describe(Joint joint) => Detail(joint, 0);
 
     /// <summary>
     /// For every pipe end that has a stored source (PipeSource), is not connected to anything, and whose
