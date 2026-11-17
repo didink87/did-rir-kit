@@ -109,11 +109,17 @@ public static class PipeJoiner
         if (joint.Kind == JointKind.OpenEnd)
             return new JoinResult(null, $"OpenEnd @ {Point(joint.Point)} · pipe {joint.Ends[0].PipeIndex} · no fitting", false);
         if (joint.Kind == JointKind.Unsupported)
+        {
+            ReleasePrevious(previous);
             return new JoinResult(null, $"Unsupported @ {Point(joint.Point)} · {joint.Note}", false);
+        }
 
         var existing = FindExisting(joint, pipes);
         if (existing is not null && previous is { IsValidObject: true } && previous.Id == existing.Id)
             return new JoinResult(existing, Detail(joint, ReducerCount(joint, pipes)) + " · kept", true);
+
+        // The previous fitting is not this joint's: the caller's tracking will drop it, so its reducers go now.
+        ReleasePrevious(previous);
 
         // Clear whatever is attached here (the old fitting with its reducers, a cap, a stale fitting).
         foreach (var end in joint.Ends)
@@ -145,6 +151,15 @@ public static class PipeJoiner
         if (main is not null) return new JoinResult(main, Detail(joint, ReducerCount(joint, pipes)), false);
         return new JoinResult(created, Detail(joint, 0) + " · not verified", false);
     }
+
+    /// <summary>
+    /// Deletes <paramref name="previous"/> together with its reducers (FittingChain.DeleteChainOf) when it
+    /// is still valid. RIR's tracking deletes only the tracked main fitting it replaces or no longer
+    /// receives, which would leave the reducers of that fitting behind, unconnected or dangling on a pipe
+    /// end. Call it for every tracked fitting that is not written back. Returns how many were deleted.
+    /// </summary>
+    public static int ReleasePrevious(FamilyInstance? previous) =>
+        previous is { IsValidObject: true } ? FittingChain.DeleteChainOf(previous) : 0;
 
     /// <summary>"Kind @ (x, y, z) mm · pipes a, b": the joint as shown in details and messages.</summary>
     public static string Describe(Joint joint) => Detail(joint, 0);

@@ -415,7 +415,103 @@ public static class JoinerTests
         AssertTrue(FittingChain.EndConnector(middle, 1).IsConnected, "M end 1 stays connected");
     }
 
+    /// <summary>
+    /// Found in Task 12: a 50/40 mm elbow gets a transition next to it. RIR's tracking deleted only the
+    /// elbow when its joint went away, leaving the transition unconnected or dangling on a pipe end.
+    /// </summary>
+    [LiveTest]
+    public static void FittingChain_DeleteChainOf_RemovesReducers(Document doc)
+    {
+        int before = FittingCount(doc);
+        var (a, _, _, elbow) = ReducingElbow(doc, Mm(0, 0, Z));
+        int made = FittingCount(doc) - before;
+        AssertTrue(made == 2, $"setup: 50/40 elbow should make elbow + transition, made {made}");
+
+        var chain = FittingChain.Of(elbow);
+        AssertTrue(chain.Count == 2 && chain[0].Id == elbow.Id, $"Of(elbow) should be elbow then transition, got {Ids(chain.Select(f => f.Id))}");
+
+        int deleted = FittingChain.DeleteChainOf(elbow);
+        doc.Regenerate();
+        AssertTrue(deleted == 2, $"DeleteChainOf should report 2, reported {deleted}");
+        AssertTrue(FittingCount(doc) == before, $"fitting count should return to {before}, is {FittingCount(doc)}");
+        AssertTrue(FittingChain.Of(elbow).Count == 0, "Of(deleted fitting) should be empty");
+        AssertTrue(FittingChain.At(a, 1).Count == 0, "pipe A end 1 should have no fitting left");
+    }
+
+    [LiveTest]
+    public static void Joiner_NeighbourRemoved_ReleasePrevious_FreesAndRestoresEnd(Document doc)
+    {
+        // The component's flow when one pipe of an elbow leaves the input: the elbow is a tracked fitting
+        // nobody writes back, so it is released with its transition, then the free end is restored.
+        int before = FittingCount(doc);
+        var corner = Mm(0, 0, Z);
+        var (a, specA, b, elbow) = ReducingElbow(doc, corner);
+        doc.Delete(b.Id);
+        doc.Regenerate();
+        AssertTrue(FittingCount(doc) == before + 2, "setup: elbow and transition stay after the neighbour is deleted");
+
+        int released = PipeJoiner.ReleasePrevious(elbow);
+        doc.Regenerate();
+        int restored = PipeJoiner.RestoreTrimmedFreeEnds(new[] { a }, doc.Application.VertexTolerance);
+        doc.Regenerate();
+
+        AssertTrue(released == 2, $"expected 2 released fittings, got {released}");
+        AssertTrue(FittingCount(doc) == before, $"fitting count should return to {before}, is {FittingCount(doc)}");
+        AssertTrue(restored == 1, $"expected pipe A restored, got {restored}");
+        AssertTrue(CurveOf(a).GetEndPoint(1).IsAlmostEqualTo(specA.End, 1e-9), $"A end {CurveOf(a).GetEndPoint(1)} != source {specA.End}");
+        AssertTrue(PipeJoiner.ReleasePrevious(elbow) == 0, "releasing a deleted fitting again does nothing");
+    }
+
+    [LiveTest]
+    public static void Join_PreviousOfOtherJoint_IsReleasedWithReducer(Document doc)
+    {
+        // Positions shift when joints come and go: a joint may be handed another joint's fitting as previous.
+        int before = FittingCount(doc);
+        var (_, _, _, otherElbow) = ReducingElbow(doc, Mm(0, 0, Z));
+        var type = PipeTypeNamed(doc, "Default").Id;
+        var p = Mm(0, 10000, Z);
+        var a = PipeFactory.Create(doc, Spec(doc, Mm(-3000, 10000, Z), p, 50, type));
+        var b = PipeFactory.Create(doc, Spec(doc, p, Mm(0, 13000, Z), 50, type));
+        doc.Regenerate();
+        var pipes = new[] { a, b };
+        var joint = JointClassifier.Classify(PipeJoiner.CollectEnds(pipes), 1 / MmPerFoot, 1e-3).Single(j => j.Kind == JointKind.Elbow);
+
+        var result = PipeJoiner.Join(doc, joint, pipes, otherElbow);
+        doc.Regenerate();
+
+        AssertTrue(!result.Reused && result.Fitting is { IsValidObject: true }, "the joint should get a new fitting");
+        AssertTrue(!otherElbow.IsValidObject, "the other joint's elbow should be released");
+        AssertTrue(FittingCount(doc) == before + 1, $"expected only the new elbow left (+1), found {FittingCount(doc) - before:+0;-0}");
+    }
+
+    [LiveTest]
+    public static void Join_Unsupported_ReleasesPrevious(Document doc)
+    {
+        int before = FittingCount(doc);
+        var (_, _, _, elbow) = ReducingElbow(doc, Mm(0, 0, Z));
+        var joint = new Joint(JointKind.Unsupported, new Vec3(0, 0, 0), Array.Empty<PipeEnd>(), "test");
+
+        var result = PipeJoiner.Join(doc, joint, Array.Empty<Pipe>(), elbow);
+        doc.Regenerate();
+
+        AssertTrue(result.Fitting is null, "unsupported joint gets no fitting");
+        AssertTrue(FittingCount(doc) == before, $"previous elbow and its transition should be gone, {FittingCount(doc) - before} left");
+    }
+
     // ---- helpers ----
+
+    /// <summary>A 50 mm pipe along +X into <paramref name="corner"/>, then a 40 mm pipe along +Y, joined by NewElbowFitting (elbow + transition).</summary>
+    private static (Pipe A, PipeSpec SpecA, Pipe B, FamilyInstance Elbow) ReducingElbow(Document doc, XYZ corner)
+    {
+        var type = PipeTypeNamed(doc, "Default").Id;
+        var specA = Spec(doc, corner - Mm(3000, 0, 0), corner, 50, type);
+        var a = PipeFactory.Create(doc, specA);
+        var b = PipeFactory.Create(doc, Spec(doc, corner, corner + Mm(0, 3000, 0), 40, type));
+        doc.Regenerate();
+        var elbow = doc.Create.NewElbowFitting(ConnectorNear(a, corner), ConnectorNear(b, corner));
+        doc.Regenerate();
+        return (a, specA, b, elbow);
+    }
 
     /// <summary>Restore → Regenerate → CollectEnds → Classify → Join per joint (the component's contract).</summary>
     private static (IReadOnlyList<Joint> Joints, List<JoinResult> Results) JoinAll(

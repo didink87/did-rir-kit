@@ -23,7 +23,45 @@ public static class FittingChain
         var visited = new HashSet<ElementId> { pipe.Id };
         var queue = new Queue<Connector>();
         queue.Enqueue(EndConnector(pipe, endIndex));
+        Follow(queue, visited, result);
+        return result;
+    }
 
+    /// <summary>
+    /// <paramref name="fitting"/> followed by every pipe fitting reachable from it through
+    /// fitting-to-fitting connections (its reducers, for example). Pipes and other elements stop the
+    /// walk and are never included. Empty when <paramref name="fitting"/> is no longer valid.
+    /// </summary>
+    public static IReadOnlyList<FamilyInstance> Of(FamilyInstance fitting)
+    {
+        var result = new List<FamilyInstance>();
+        if (fitting is null || !fitting.IsValidObject) return result;
+
+        result.Add(fitting);
+        var visited = new HashSet<ElementId> { fitting.Id };
+        var queue = new Queue<Connector>();
+        if (fitting.MEPModel?.ConnectorManager?.Connectors is ConnectorSet connectors)
+            foreach (Connector c in connectors) queue.Enqueue(c);
+        Follow(queue, visited, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Deletes the chain returned by <see cref="Of"/>: the fitting and its reducers. Used for a tracked
+    /// fitting that is being dropped, because RIR's tracking would delete only the fitting itself and
+    /// leave its reducers behind. Returns how many fittings were deleted.
+    /// </summary>
+    public static int DeleteChainOf(FamilyInstance fitting)
+    {
+        var chain = Of(fitting);
+        if (chain.Count == 0) return 0;
+        var doc = chain[0].Document;
+        doc.Delete(chain.Select(f => f.Id).ToList());
+        return chain.Count;
+    }
+
+    private static void Follow(Queue<Connector> queue, HashSet<ElementId> visited, List<FamilyInstance> result)
+    {
         while (queue.Count > 0)
         {
             var connector = queue.Dequeue();
@@ -41,8 +79,6 @@ public static class FittingChain
                 foreach (Connector next in connectors) queue.Enqueue(next);
             }
         }
-
-        return result;
     }
 
     /// <summary>Deletes the chain returned by <see cref="At"/>; returns how many fittings were deleted.</summary>

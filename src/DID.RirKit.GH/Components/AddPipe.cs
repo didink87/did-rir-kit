@@ -133,7 +133,9 @@ public class AddPipe : ElementTrackerComponent
     {
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var doc) || !doc.IsValid) return;
 
-        ReconstructElement<ARDB.Plumbing.Pipe>
+        // ReconstructElement skips the delegate for a pipe the user unpinned (or grouped) and returns it
+        // unchanged; it is still output so Add Pipe Connection keeps its fittings.
+        var pipe = ReconstructElement<ARDB.Plumbing.Pipe>
         (
             doc.Value, _Pipe_, previous =>
             {
@@ -235,5 +237,7 @@ public class AddPipe : ElementTrackerComponent
                 return result;
             }
         );
+
+        if (pipe is not null) DA.SetData(_Pipe_, pipe);
     }
 }
