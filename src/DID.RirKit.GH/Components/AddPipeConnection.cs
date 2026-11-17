@@ -49,8 +49,10 @@ public class AddPipeConnection : ElementTrackerComponent
             {
                 Name = "Pipes",
                 NickName = "P",
-                Description = "Pipes to connect. Pipe ends that meet at one point form one joint",
-                Access = GH_ParamAccess.list
+                Description = "Pipes to connect. All branches form one network: pipe ends that meet at one point form one joint",
+                // Tree: Split Pipe Curves → Add Pipe gives one branch per curve, and a tee joins pipes of
+                // different branches, so every branch must be solved together in one iteration.
+                Access = GH_ParamAccess.tree
             }, ParamRelevance.Binding
         ),
     };
@@ -90,6 +92,18 @@ public class AddPipeConnection : ElementTrackerComponent
     readonly List<ARDB.Plumbing.Pipe> solvedPipes = new();
     ARDB.Document? solvedDocument;
 
+    /// <summary>
+    /// GH stores each parameter's access in the file, so a definition saved when Pipes was a list input
+    /// would load as a list again and solve each branch separately. Pipes is always a tree input.
+    /// </summary>
+    public override bool Read(GH_IO.Serialization.GH_IReader reader)
+    {
+        var ok = base.Read(reader);
+        var index = Params.IndexOfInputParam("Pipes");
+        if (index >= 0) Params.Input[index].Access = GH_ParamAccess.tree;
+        return ok;
+    }
+
     protected override void BeforeSolveInstance()
     {
         solvedJoints.Clear();
@@ -114,7 +128,8 @@ public class AddPipeConnection : ElementTrackerComponent
         var doc = docGoo.Value;
         solvedDocument = doc;
 
-        GhInputs.TryGetList<RirTypes.Element>(this, DA, "Pipes", out var goos);
+        // One network per solve: every branch of the Pipes tree, flattened in path order.
+        GhInputs.TryGetFlatTree<RirTypes.Element>(this, DA, "Pipes", out var goos);
         var pipes = ValidPipes(goos, doc);
         solvedPipes.AddRange(pipes);
 

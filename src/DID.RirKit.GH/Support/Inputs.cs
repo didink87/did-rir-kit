@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Grasshopper.Kernel;
+using Grasshopper.Kernel.Data;
 using Grasshopper.Kernel.Parameters;
+using Grasshopper.Kernel.Types;
 
 namespace DID.RirKit.GH.Support;
 
@@ -45,6 +47,35 @@ static class Inputs
 
             var data = new List<T>();
             if (!DA.GetDataList(index, data) || data.Count == 0) return false;
+
+            values = data;
+            return true;
+        }
+        catch (Exception)
+        {
+            values = new List<T>();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Every item of the tree input named <paramref name="name"/>, all branches flattened in path order
+    /// (nulls kept). False when the input is not on the component or has no data. Never throws.
+    /// </summary>
+    public static bool TryGetFlatTree<T>(IGH_Component c, IGH_DataAccess DA, string name, out List<T> values) where T : class, IGH_Goo
+    {
+        values = new List<T>();
+        try
+        {
+            var index = c.Params.IndexOfInputParam(name);
+            if (index < 0) return false;
+
+            if (!DA.GetDataTree(index, out GH_Structure<T> tree) || tree is null) return false;
+
+            var data = new List<T>(tree.DataCount);
+            foreach (var branch in tree.Branches)
+                data.AddRange(branch);
+            if (data.Count == 0) return false;
 
             values = data;
             return true;
