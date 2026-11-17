@@ -55,7 +55,10 @@ public static class PipeFactory
         SetIdIfDifferent(pipe, BuiltInParameter.RBS_START_LEVEL_PARAM, spec.LevelId);
         ((LocationCurve)pipe.Location).Curve = Line.CreateBound(spec.Start, spec.End);
         if (pipe.GetTypeId() != spec.PipeTypeId) pipe.ChangeTypeId(spec.PipeTypeId);
-        SetIdIfDifferent(pipe, BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM, spec.SystemTypeId);
+        // Pipe.SetSystemType, not the parameter: on a pipe whose system type reads undefined (-1, seen live
+        // after its fittings were deleted) Parameter.Set returns true but changes nothing.
+        if (IdOf(pipe, BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM) != spec.SystemTypeId)
+            pipe.SetSystemType(spec.SystemTypeId);
         if (spec.Diameter is double diameter)
             pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(diameter);
 

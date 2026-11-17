@@ -93,6 +93,50 @@ public static class PipeTests
     }
 
     [LiveTest]
+    public static void Pipe_Update_SystemTypeChange_IsApplied(Document doc)
+    {
+        var spec = Spec(doc, Mm(0, 0, Z), Mm(3000, 0, Z), 50);
+        var pipe = PipeFactory.Create(doc, spec);
+        doc.Regenerate();
+
+        var other = SystemNamed(doc, "Domestic Hot Water").Id;
+        var change = PipeFactory.Update(pipe, spec with { SystemTypeId = other }, doc.Application.VertexTolerance);
+        doc.Regenerate();
+
+        AssertTrue(change == PipeChange.Updated, $"expected Updated, got {change}");
+        var actual = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
+        AssertTrue(actual == other, $"system type {actual} != {other}");
+        AssertTrue(PipeFactory.Update(pipe, spec with { SystemTypeId = other }, doc.Application.VertexTolerance) == PipeChange.Unchanged,
+            "second update with the same spec should be Unchanged");
+    }
+
+    /// <summary>
+    /// Found in Task 12: after its fittings were deleted, a pipe in Project1 read system type -1
+    /// (undefined). Setting RBS_PIPING_SYSTEM_TYPE_PARAM then returned true but changed nothing, so
+    /// every solve re-updated it and Add Pipe Connection reported "mixed piping systems" at its joints.
+    /// Runs against any such pipe in the open document (inside the runner's rolled-back sub-transaction);
+    /// passes trivially when there is none.
+    /// </summary>
+    [LiveTest]
+    public static void Pipe_Update_UndefinedSystemType_IsRepaired(Document doc)
+    {
+        var undefined = new FilteredElementCollector(doc).OfClass(typeof(Pipe)).Cast<Pipe>()
+            .Where(p => p.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId() == ElementId.InvalidElementId)
+            .ToList();
+        var system = SystemNamed(doc, "Domestic Cold Water").Id;
+        foreach (var pipe in undefined)
+        {
+            var curve = (LocationCurve) pipe.Location;
+            var spec = new PipeSpec(system, pipe.GetTypeId(), pipe.ReferenceLevel.Id,
+                curve.Curve.GetEndPoint(0), curve.Curve.GetEndPoint(1), null);
+            PipeFactory.Update(pipe, spec, doc.Application.VertexTolerance);
+            doc.Regenerate();
+            var actual = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
+            AssertTrue(actual == system, $"pipe {pipe.Id}: system type still {actual}");
+        }
+    }
+
+    [LiveTest]
     public static void Pipe_Update_OffTableDiameter_Unchanged(Document doc)
     {
         // 55 mm is not in the size table of 'Default'; the plan warns but still creates the pipe.
