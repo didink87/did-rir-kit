@@ -1,52 +1,52 @@
-# Uji langsung di Revit (live tests)
+# Live tests in Revit
 
-Uji lapis `Revit` dijalankan di Revit 2026 yang **sedang hidup**, lewat Revit MCP, tanpa restart.
-Proyek `tests/DID.RirKit.LiveTests` menyertakan source `DID.RirKit.Core` dan `DID.RirKit.Revit`
-langsung (tanpa ProjectReference), jadi hasil build adalah **satu DLL**.
+Tests of the `Revit` layer run in a **running** Revit 2026 through the Revit MCP, without a restart.
+The project `tests/DID.RirKit.LiveTests` includes the `DID.RirKit.Core` and `DID.RirKit.Revit` sources
+directly (no ProjectReference), so the build output is **a single DLL**.
 
-## Cara menjalankan
+## How to run
 
-1. Di folder repo:
+1. In the repo folder:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools\live-test.ps1 -Filter Smoke
    ```
 
-   Skrip mem-build ke `tests/DID.RirKit.LiveTests/bin/live/` dengan nama assembly unik
-   `DIDLive_<yyyyMMddHHmmss>`, lalu mencetak potongan C#.
-2. Tempel potongan itu apa adanya ke `mcp__revit__send_code_to_revit`.
-3. Hasilnya berupa baris `PASS nama` / `FAIL nama: pesan`, diakhiri `TOTAL n PASS m FAIL k`.
+   The script builds into `tests/DID.RirKit.LiveTests/bin/live/` with the unique assembly name
+   `DIDLive_<yyyyMMddHHmmss>`, then prints a C# snippet.
+2. Paste the snippet as is into `mcp__revit__send_code_to_revit`.
+3. The result is lines `PASS name` / `FAIL name: message`, ending with `TOTAL n PASS m FAIL k`.
 
-Setelah mengubah kode, ulangi langkah 1 dan 2. DLL dimuat dengan `Assembly.Load(byte[])`, sehingga
-file tidak terkunci dan nama assembly yang baru membuat Revit memuat versi baru tanpa restart.
-Jangan menyalin DLL ke folder instalasi atau add-in Revit/Rhino.
+After changing code, repeat steps 1 and 2. The DLL is loaded with `Assembly.Load(byte[])`, so the
+file is not locked and the new assembly name makes Revit load the new version without a restart.
+Do not copy the DLL into the Revit/Rhino installation or add-in folders.
 
-## Menulis uji
+## Writing tests
 
 ```csharp
 [LiveTest]
-public static void Nama_Uji(Document doc) { ... }   // pakai Fixtures.AssertTrue / AssertNear
+public static void Test_Name(Document doc) { ... }   // use Fixtures.AssertTrue / AssertNear
 ```
 
-`-Filter` mencocokkan bagian nama metode (peka huruf besar-kecil); filter kosong menjalankan semua.
+`-Filter` matches part of the method name (case-sensitive); an empty filter runs all tests.
 
-## Aturan rollback
+## Rollback rules
 
-- Template `send_code_to_revit` sudah berada di dalam transaksi (`document.IsModifiable == true`).
-  `LiveRunner` membungkus **setiap** uji dalam `SubTransaction` yang **selalu di-RollBack**, juga bila
-  uji gagal atau melempar exception; uji lain tetap berjalan.
-- Bila `IsModifiable` ternyata `false`, runner membuka `Transaction` sendiri dan me-RollBack-nya di akhir.
-- Uji tidak boleh membuat `Transaction` sendiri, menyimpan, menutup, atau membuka dokumen.
-- Setelah menambah uji yang membuat elemen, cek tidak ada jejak: hitung elemen
-  (`FilteredElementCollector`) sebelum dan sesudah lewat `send_code_to_revit`; jumlahnya harus sama.
+- The `send_code_to_revit` template is already inside a transaction (`document.IsModifiable == true`).
+  `LiveRunner` wraps **every** test in a `SubTransaction` that is **always rolled back**, also when
+  the test fails or throws; the other tests keep running.
+- If `IsModifiable` turns out to be `false`, the runner opens its own `Transaction` and rolls it back at the end.
+- A test must not create its own `Transaction`, save, close or open documents.
+- After adding a test that creates elements, check there is no trace: count the elements
+  (`FilteredElementCollector`) before and after through `send_code_to_revit`; the counts must be equal.
 
-## Larangan dan batas waktu
+## Prohibitions and time limits
 
-- **Jangan memanggil Revit MCP dan Rhino MCP bersamaan.** Rhino berjalan di proses Revit yang sama;
-  panggilan serentak membuat salah satunya timeout. Panggil bergantian.
-- Jangan memanggil `mcp__revit__say_hello` (membuka dialog modal yang menahan Revit).
-- Satu panggilan MCP punya batas waktu. Bila satu run mendekati timeout, pecah dengan `-Filter`
-  (misalnya per kelas atau per awalan nama uji). Bila timeout terjadi, tunggu lalu coba sekali lagi
-  dengan filter yang lebih sempit; jangan mengulang terus-menerus.
-- Setiap build menambah satu assembly ke proses Revit (tidak bisa dibongkar). Ini wajar untuk sesi
-  uji; restart Revit sesekali bila sesi sangat panjang.
+- **Do not call the Revit MCP and the Rhino MCP at the same time.** Rhino runs in the same Revit process;
+  simultaneous calls make one of them time out. Call them one after the other.
+- Do not call `mcp__revit__say_hello` (it opens a modal dialog that blocks Revit).
+- One MCP call has a time limit. If a run gets close to the timeout, split it with `-Filter`
+  (for example per class or per name prefix). If a timeout happens, wait and try once more
+  with a narrower filter; do not retry over and over.
+- Every build adds one assembly to the Revit process (it cannot be unloaded). This is normal for a test
+  session; restart Revit now and then when a session gets very long.

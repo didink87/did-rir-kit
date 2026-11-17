@@ -1,19 +1,19 @@
-# Uji ujung-ke-ujung GH (Task 12)
+# GH end-to-end test (Task 12)
 
-Tanggal: 2026-11-17. Revit 2026 (Project1), Rhino 8 di dalam Revit, Rhino.Inside.Revit 1.35 (build 1.35.9540).
-Build terpasang: DLL 2026-11-17 07:57 = commit d2b808c. Dokumen Rhino dalam cm (toleransi 0,016 cm).
-Perbaikan dari uji ini: 2d4b5d7 (belum terpasang; butuh gerbang deploy, lihat bawah).
+Date: 2026-11-17. Revit 2026 (Project1), Rhino 8 inside Revit, Rhino.Inside.Revit 1.35 (build 1.35.9540).
+Installed build: DLL 2026-11-17 07:57 = commit d2b808c. Rhino document in cm (tolerance 0.016 cm).
+Fixes from this test: 2d4b5d7 (not yet installed; needed a deploy gate, see below).
 
-## Cara menjalankan GH di konteks Revit API
+## How to run GH in the Revit API context
 
-Semua definisi dibuat di `GH_Document` baru di memori (bukan canvas user), `Enabled = true`.
-`NewSolution` tidak boleh dipanggil langsung dari `mcp__rhino__run_csharp` (bukan konteks API Revit),
-juga tidak dari `send_code_to_revit` (transaksi MCP sudah terbuka) atau dari ExternalEvent milik add-in MCP
-(skema tracking RIR menolak: "Writing of Entities of this Schema is not allowed to the current add-in").
-Yang berhasil: metode internal RIR `RhinoInside.Revit.Revit.EnqueueIdlingAction(Action)` lewat refleksi.
-Aksi berjalan di handler Idling milik RIR. Pola: panggilan Rhino 1 mengantrikan solve dan menulis log ke
-`AppDomain` data; satu panggilan Revit MCP (memberi Revit waktu idle sekaligus memeriksa hasil); panggilan
-Rhino 2 membaca log.
+All definitions are made in a new in-memory `GH_Document` (not the user's canvas), `Enabled = true`.
+`NewSolution` must not be called directly from `mcp__rhino__run_csharp` (not a Revit API context),
+nor from `send_code_to_revit` (the MCP transaction is already open), nor from an ExternalEvent of the MCP add-in
+(RIR's tracking schema refuses: "Writing of Entities of this Schema is not allowed to the current add-in").
+What worked: RIR's internal method `RhinoInside.Revit.Revit.EnqueueIdlingAction(Action)` through reflection.
+The action runs in RIR's own Idling handler. Pattern: Rhino call 1 queues the solve and writes a log to
+`AppDomain` data; one Revit MCP call (gives Revit idle time and checks the result at the same time); Rhino call 2
+reads the log.
 
 ```csharp
 var t = AppDomain.CurrentDomain.GetAssemblies().First(a => a.GetName().Name == "RhinoInside.Revit").GetType("RhinoInside.Revit.Revit");
@@ -21,100 +21,100 @@ var enq = t.GetMethod("EnqueueIdlingAction", BindingFlags.NonPublic | BindingFla
 enq.Invoke(null, new object[] { (Action)(() => ghDoc.NewSolution(true)) });
 ```
 
-Untuk tipe Revit di skrip Rhino C#: baris `// r "C:\Program Files\Autodesk\Revit 2026\RevitAPI.dll"`.
+For Revit types in a Rhino C# script: the line `// r "C:\Program Files\Autodesk\Revit 2026\RevitAPI.dll"`.
 
-## Hasil
+## Results
 
-| Langkah | Hasil | Bukti |
+| Step | Result | Evidence |
 | --- | --- | --- |
-| 1 termuat | LULUS | 5 GUID di ObjectProxies, RI Tools/Arsitektur dan RI Tools/MEP; DID Sloped Railing RIR (DID/Arsitektur) ikut termuat; LoadingExceptions kosong |
-| 2a lantai miring | LULUS | lantai 3076607, Message `10.00° · 17.6%`, dZ 705,31 mm (= 4000·tan10°) |
-| 2b boundary miring | LULUS | tanpa arrow/slope: kemiringan 10,00°, dZ 705,31 |
-| 2c solve ulang | LULUS | id tetap 3076607 |
-| 2d slope 5° | LULUS | id tetap, `5.00° · 8.7%`, dZ 349,95 |
-| 2e boundary kosong | LULUS | lantai terhapus |
-| 2f boundary terbuka | LULUS | Warning "Boundary must be closed, planar and not vertical…", tanpa exception |
-| 3 jaringan pipa | LULUS | 10 segmen → 10 pipa D 50 mm, Domestic Cold Water, Message `Elbow 2, Tee 2, Cross 1`. Ulang pasca-deploy f8b2d36: pipa 3076634…3076661, fitting Cross 3076674, Tee 3076677/3076685, Bend 3076680/3076687; setiap ujung pipa di joint `IsConnected` ke fitting yang benar (20 ujung diperiksa); peringatan Revit baru hanya 2 peringatan analisis aliran sistem ("flow direction mismatch", "flow configuration … Preset"), bukan dari komponen; tanpa Warning komponen |
-| 4 idempoten | LULUS | 10 pipa + 5 fitting, ElementId identik setelah 2× NewSolution(true), Details `· kept` |
-| 5a geser cabang | LULUS | hanya fitting pada pipa yang berubah geometri dibuat ulang; 5 fitting = 5 joint |
-| 5b hapus kurva | LULUS | tee hilang (main menyatu), 4 fitting = 4 joint |
-| 5b fitting basi di ujung terbuka (Task 7) | LULUS pasca-deploy f8b2d36 | B dihapus: elbow 3076629 + transition 3076631 dilepas di solve yang sama, ujung pipa A kembali ke 3000 mm dan bebas; solve ulang tanpa churn |
-| 5c hapus fitting manual | LULUS | tee dibuat lagi |
-| 5d unpin pipa | LULUS pasca-deploy f8b2d36 | riser 3076646 di-unpin + main digeser: Add Pipe "9 pipes" + warning unpinned, output 10 pipa valid, Add Pipe Connection tanpa warning, semua joint `kept`, elbow 3076687 tetap |
-| (a) input dikosongkan dgn elbow pereduksi | GAGAL pasca-deploy f8b2d36 → diperbaiki, menunggu deploy | 2 transition (3076614/619) tertinggal: input Binding yang tersambung tak pernah optional di RIR, komponen tidak solve |
-| 6 no Elbow rule | LULUS | Warning "…has no Elbow rule in its Routing Preferences.", joint lain jadi |
-| 6 diameter di luar tabel | LULUS | "Diameter 55 mm is not in the size table… Nearest size: 50 mm." |
-| 7 cap | LULUS | jaringan 10 pipa penuh: 6 OpenEnd → 6 cap (3076689, 692, 694, 696, 698, 700), id tetap setelah 2× solve ulang |
-| 8 menu | LULUS | Document tersembunyi; Show all → tampil; Hide unused → hanya Boundary |
+| 1 loaded | PASS | 5 GUIDs in ObjectProxies, RI Tools/Arsitektur and RI Tools/MEP; DID Sloped Railing RIR (DID/Arsitektur) also loaded; LoadingExceptions empty |
+| 2a sloped floor | PASS | floor 3076607, Message `10.00° · 17.6%`, dZ 705.31 mm (= 4000·tan10°) |
+| 2b sloped boundary | PASS | without arrow/slope: slope 10.00°, dZ 705.31 |
+| 2c recompute | PASS | id stays 3076607 |
+| 2d slope 5° | PASS | id stays, `5.00° · 8.7%`, dZ 349.95 |
+| 2e empty boundary | PASS | floor deleted |
+| 2f open boundary | PASS | Warning "Boundary must be closed, planar and not vertical…", no exception |
+| 3 pipe network | PASS | 10 segments → 10 pipes D 50 mm, Domestic Cold Water, Message `Elbow 2, Tee 2, Cross 1`. Repeated after deploying f8b2d36: pipes 3076634…3076661, Cross fitting 3076674, Tee 3076677/3076685, Bend 3076680/3076687; every pipe end at a joint `IsConnected` to the right fitting (20 ends checked); the only new Revit warnings were 2 system flow analysis warnings ("flow direction mismatch", "flow configuration … Preset"), not from the component; no component Warning |
+| 4 idempotent | PASS | 10 pipes + 5 fittings, identical ElementIds after 2× NewSolution(true), Details `· kept` |
+| 5a move branch | PASS | only fittings on pipes whose geometry changed were recreated; 5 fittings = 5 joints |
+| 5b delete curve | PASS | tee gone (main merges), 4 fittings = 4 joints |
+| 5b stale fitting at an open end (Task 7) | PASS after deploy f8b2d36 | B deleted: elbow 3076629 + transition 3076631 released in the same solve, end of pipe A back to 3000 mm and free; recompute without churn |
+| 5c delete fitting by hand | PASS | tee made again |
+| 5d unpin pipe | PASS after deploy f8b2d36 | riser 3076646 unpinned + main moved: Add Pipe "9 pipes" + unpinned warning, output 10 valid pipes, Add Pipe Connection without warning, all joints `kept`, elbow 3076687 stays |
+| (a) input emptied with a reducing elbow | FAIL after deploy f8b2d36 → fixed, waiting for deploy | 2 transitions (3076614/619) left behind: a wired Binding input is never optional in RIR, the component does not solve |
+| 6 no Elbow rule | PASS | Warning "…has no Elbow rule in its Routing Preferences.", the other joints were made |
+| 6 diameter outside table | PASS | "Diameter 55 mm is not in the size table… Nearest size: 50 mm." |
+| 7 cap | PASS | full 10-pipe network: 6 OpenEnd → 6 caps (3076689, 692, 694, 696, 698, 700), ids stay after 2× recompute |
+| 8 menu | PASS | Document hidden; Show all → shown; Hide unused → only Boundary |
 
-Cek tambahan Task 8: tinggi mengikuti Z awal arrow (100 cm → 1000 mm); flag derajat/radian; ganti tipe
-mempertahankan id; tipe foundation slab → warning; boundary datar + Slope tanpa arrow mengarah ke dalam
-loop untuk loop CW dan CCW (3e53af7 terverifikasi); SetProfile mempertahankan id bila topologi sketch sama
-(termasuk sisi busur + lubang); perubahan topologi membuat lantai baru tanpa dialog Revit; lingkaran tidak
-dibuat ulang tiap solve.
-Cek tambahan Task 10: celah sliver 0,5 mm → satu Cross; "not verified" tidak muncul.
+Extra checks from Task 8: height follows the arrow start Z (100 cm → 1000 mm); degree/radian flag; changing type
+keeps the id; foundation slab type → warning; flat boundary + Slope without arrow points into the loop
+for CW and CCW loops (3e53af7 verified); SetProfile keeps the id when the sketch topology is the same
+(including arc sides + holes); a topology change makes a new floor without a Revit dialog; a circle
+is not recreated at every solve.
+Extra check from Task 10: a 0.5 mm sliver gap → one Cross; "not verified" does not appear.
 
-## Temuan
+## Findings
 
-- **F1 reducer yatim.** Tracking RIR hanya menghapus fitting utama yang ditrack. Reducer di sebelahnya
-  tertinggal (tak tersambung, atau menggantung di ujung pipa yang tetap terpangkas). Terlihat 3 kali:
-  input dikosongkan (2 transition), tetangga elbow dihapus (1 transition), pembersihan akhir (1 transition).
-- **F2 (Task 7 minor) fitting basi di ujung terbuka:** kasus F1 di ujung pipa yang masih ada.
-- **F3 pipa unpinned:** Add Pipe mengeluarkan null untuk pipa yang di-unpin, sehingga sambungannya ikut
-  terhapus.
-- Fitting dibuat tidak di-pin (pipa di-pin). Fitting yang di-unpin user tetap bisa diganti. Catat di dokumen.
-- AddCapOpenEnds membaca dua posisi lalu menulis dua: kursor stream RIR membuat `previous` tidak sejajar,
-  tetapi id cap stabil karena PipeCaps tidak memakai `previous`. Laten, belum diubah.
+- **F1 orphan reducer.** RIR tracking deletes only the tracked main fitting. The reducer next to it
+  stays behind (unconnected, or hanging on a pipe end that stays trimmed). Seen 3 times:
+  input emptied (2 transitions), neighbour elbow deleted (1 transition), final cleanup (1 transition).
+- **F2 (Task 7 minor) stale fitting at an open end:** the F1 case at the end of a pipe that still exists.
+- **F3 unpinned pipe:** Add Pipe output null for a pipe that was unpinned, so its connections were
+  deleted too.
+- Fittings are created unpinned (pipes are pinned). A fitting the user unpins can still be replaced. Noted in the documentation.
+- AddCapOpenEnds reads two positions and then writes two: the RIR stream cursor makes `previous` misaligned,
+  but the cap id is stable because PipeCaps does not use `previous`. Latent, not changed.
 
-## Perbaikan 2d4b5d7 (butuh gerbang deploy)
+## Fix 2d4b5d7 (needed a deploy gate)
 
-`FittingChain.Of/DeleteChainOf`, `PipeJoiner.ReleasePrevious` (Join melepas previous yang tidak dipakai,
-juga untuk Unsupported), Add Pipe Connection melepas fitting ter-track yang tidak ditulis ulang di iterasi
-terakhir lalu mengembalikan ujung pipa (input Pipes kini optional), Add Pipe mengeluarkan pipa unpinned.
-Uji langsung baru: `FittingChain_DeleteChainOf_RemovesReducers`,
+`FittingChain.Of/DeleteChainOf`, `PipeJoiner.ReleasePrevious` (Join releases a previous fitting that is not used,
+also for Unsupported), Add Pipe Connection releases tracked fittings that were not written back in the last
+iteration and then restores the pipe ends (the Pipes input is now optional), Add Pipe outputs unpinned pipes.
+New live tests: `FittingChain_DeleteChainOf_RemovesReducers`,
 `Joiner_NeighbourRemoved_ReleasePrevious_FreesAndRestoresEnd`, `Join_PreviousOfOtherJoint_IsReleasedWithReducer`,
-`Join_Unsupported_ReleasesPrevious`. Seluruh suite langsung lulus, Core 68/68.
+`Join_Unsupported_ReleasesPrevious`. The whole live suite passes, Core 68/68.
 
-## Pembersihan
+## Cleanup
 
-Input semua dokumen GH sementara dikosongkan lalu disolve; dokumen di-dispose. Transition yatim 3076930
-(F1, build lama) dan tipe pipa uji "RirKit Test NoElbow" dihapus lewat Revit MCP. Kurva contoh, layer
-`MEP::Pipes` dan `MEP` dihapus dari dokumen Rhino. Project1: 0 pipa, 0 fitting, 0 lantai, 12 pipe type.
-Tidak ada yang disimpan.
+The inputs of all temporary GH documents were emptied and then solved; documents disposed. Orphan transition 3076930
+(F1, old build) and the test pipe type "RirKit Test NoElbow" were deleted through the Revit MCP. Sample curves, layer
+`MEP::Pipes` and `MEP` were deleted from the Rhino document. Project1: 0 pipes, 0 fittings, 0 floors, 12 pipe types.
+Nothing was saved.
 
-## Run akhir 2026-11-17
+## Final run 2026-11-17
 
-Build terpasang fe3c42d (termasuk c3d0d44), DLL 09:36. Project1 awal: 0 pipa, 0 fitting, 0 lantai, 12 pipe type, 3 warning (duplikat "Type Mark", sudah ada sebelumnya).
+Installed build fe3c42d (including c3d0d44), DLL 09:36. Project1 at start: 0 pipes, 0 fittings, 0 floors, 12 pipe types, 3 warnings (duplicate "Type Mark", already present before).
 
-| Langkah | Hasil | Bukti (id / jumlah) |
+| Step | Result | Evidence (id / count) |
 | --- | --- | --- |
-| 1 termuat | LULUS | 6 komponen (5 RI Tools + DID Sloped Railing RIR), LoadingExceptions 0 |
-| 2a lantai 10° | LULUS | lantai 3076597, `10.00° · 17.6%`, dZ 705,31 mm |
-| 2c solve ulang | LULUS | id tetap 3076597 |
-| 2d slope 5° | LULUS | id tetap 3076597, `5.00° · 8.7%`, dZ 349,95 mm |
-| 2e boundary kosong | LULUS | lantai terhapus (0) |
-| 3 jaringan contoh | LULUS | 10 pipa 3076606…3076633; Cross 3076646, Tee 3076649/3076657, Bend 3076652/3076659; `Elbow 2, Tee 2, Cross 1`; 20/20 ujung pipa IsConnected; komponen tanpa warning; Revit hanya menambah 1 catatan analisis aliran sistem ("…flow configuration set to Preset or System") |
-| 4 idempoten | LULUS | 21 id (10 pipa + 5 fitting + 6 cap) identik setelah 2× NewSolution(true) |
-| (a) input dikosongkan, elbow pereduksi | LULUS | 2 bend + 2 transition (3076694, 3076699) hilang dalam SATU solve; solve ulang tanpa churn |
-| 5b tetangga dihapus | LULUS | bend 3076709 + transition 3076711 hilang di solve yang sama; ujung pipa A 3076701 kembali ke 3000 mm dan bebas; solve ulang sama |
-| 5c fitting dihapus manual | LULUS | tee 3076657 dihapus → dibuat lagi 3076714, joint lain kept; solve ulang sama |
-| 5d pipa unpinned | LULUS | riser 3076618: Add Pipe `9 pipes` + warning unpinned, output 10 pipa valid, Add Pipe Connection tanpa warning, semua joint kept, ujung riser tetap 6000 mm |
-| 6 no Elbow rule | LULUS | Warning "…'RirKit Test NoElbow' has no Elbow rule in its Routing Preferences."; joint lain tetap jadi |
-| 6 diameter di luar tabel | LULUS | "Diameter 55 mm is not in the size table of pipe type 'Default'. Nearest size: 50 mm." |
-| 7 cap | LULUS | 6 OpenEnd → 6 cap (3076774, 3076776, 3076666, 3076668, 3076670, 3076672), id tetap setelah solve ulang |
-| 8 menu | LULUS | Document tersembunyi; Show all → 7 input; Hide unused → hanya Boundary |
-| 10 pembersihan | LULUS | input dikosongkan → tracking menghapus semua; TANPA hapus yatim manual; tipe uji dihapus; Project1 0/0/0, 12 pipe type, 3 warning; layer MEP dihapus; dokumen GH di-dispose |
+| 1 loaded | PASS | 6 components (5 RI Tools + DID Sloped Railing RIR), LoadingExceptions 0 |
+| 2a floor 10° | PASS | floor 3076597, `10.00° · 17.6%`, dZ 705.31 mm |
+| 2c recompute | PASS | id stays 3076597 |
+| 2d slope 5° | PASS | id stays 3076597, `5.00° · 8.7%`, dZ 349.95 mm |
+| 2e empty boundary | PASS | floor deleted (0) |
+| 3 sample network | PASS | 10 pipes 3076606…3076633; Cross 3076646, Tee 3076649/3076657, Bend 3076652/3076659; `Elbow 2, Tee 2, Cross 1`; 20/20 pipe ends IsConnected; component without warning; Revit added only 1 system-flow analysis note ("…flow configuration set to Preset or System") |
+| 4 idempotent | PASS | 21 ids (10 pipes + 5 fittings + 6 caps) identical after 2× NewSolution(true) |
+| (a) input emptied, reducing elbow | PASS | 2 bends + 2 transitions (3076694, 3076699) gone in ONE solve; recompute without churn |
+| 5b neighbour deleted | PASS | bend 3076709 + transition 3076711 gone in the same solve; end of pipe A 3076701 back to 3000 mm and free; recompute the same |
+| 5c fitting deleted by hand | PASS | tee 3076657 deleted → made again 3076714, other joints kept; recompute the same |
+| 5d unpinned pipe | PASS | riser 3076618: Add Pipe `9 pipes` + unpinned warning, output 10 valid pipes, Add Pipe Connection without warning, all joints kept, riser end stays 6000 mm |
+| 6 no Elbow rule | PASS | Warning "…'RirKit Test NoElbow' has no Elbow rule in its Routing Preferences."; other joints still made |
+| 6 diameter outside table | PASS | "Diameter 55 mm is not in the size table of pipe type 'Default'. Nearest size: 50 mm." |
+| 7 cap | PASS | 6 OpenEnd → 6 caps (3076774, 3076776, 3076666, 3076668, 3076670, 3076672), ids stay after recompute |
+| 8 menu | PASS | Document hidden; Show all → 7 inputs; Hide unused → only Boundary |
+| 10 cleanup | PASS | inputs emptied → tracking deleted everything; NO manual orphan delete; test type deleted; Project1 0/0/0, 12 pipe types, 3 warnings; layer MEP deleted; GH document disposed |
 
 ## Multi-branch Add Pipe Connection (8c45553), 2026-11-17
 
 Build 8c45553 (DLL 13:39). Split Pipe Curves (3 curves, one branch per curve) → Add Pipe (CHILLED WATER, D 50 mm)
-→ Add Pipe Connection without Flatten, in Project1 via the `Document` input. Driven from Revit MCP (no Rhino MCP
+→ Add Pipe Connection without Flatten, in Project1 via the `Document` input. Driven from the Revit MCP (no Rhino MCP
 slot) with reflection/`dynamic` + `EnqueueIdlingAction`.
 
 | Step | Result | Evidence |
 | --- | --- | --- |
-| tree input, 3 branches | LULUS | `Elbow 2, Tee 2` (before the fix: `Elbow 2, Union 2`); Tee 3076623/3076626, Elbow 3076628/3076631; 10/10 joint pipe ends IsConnected |
-| solve ulang ×2 | LULUS | 11 id identik, semua `· kept` |
-| input Flatten | LULUS | hasil dan id sama |
-| file lama (Pipes list) | LULUS | dibuka ulang → Pipes `tree`, hasil dan id sama |
-| pembersihan | LULUS | Project1 0 pipa / 0 fitting, dokumen GH di-dispose, file dihapus, tanpa simpan |
+| tree input, 3 branches | PASS | `Elbow 2, Tee 2` (before the fix: `Elbow 2, Union 2`); Tee 3076623/3076626, Elbow 3076628/3076631; 10/10 joint pipe ends IsConnected |
+| recompute ×2 | PASS | 11 ids identical, all `· kept` |
+| input Flatten | PASS | same result and ids |
+| old file (Pipes list) | PASS | reopened → Pipes `tree`, same result and ids |
+| cleanup | PASS | Project1 0 pipes / 0 fittings, GH document disposed, file deleted, nothing saved |
