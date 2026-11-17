@@ -34,16 +34,17 @@ Untuk tipe Revit di skrip Rhino C#: baris `// r "C:\Program Files\Autodesk\Revit
 | 2d slope 5° | LULUS | id tetap, `5.00° · 8.7%`, dZ 349,95 |
 | 2e boundary kosong | LULUS | lantai terhapus |
 | 2f boundary terbuka | LULUS | Warning "Boundary must be closed, planar and not vertical…", tanpa exception |
-| 3 jaringan pipa | LULUS | 10 segmen → 10 pipa D 50 mm, Domestic Cold Water, Message `Elbow 2, Tee 2, Cross 1`, semua konektor fitting tersambung |
+| 3 jaringan pipa | LULUS | 10 segmen → 10 pipa D 50 mm, Domestic Cold Water, Message `Elbow 2, Tee 2, Cross 1`. Ulang pasca-deploy f8b2d36: pipa 3076634…3076661, fitting Cross 3076674, Tee 3076677/3076685, Bend 3076680/3076687; setiap ujung pipa di joint `IsConnected` ke fitting yang benar (20 ujung diperiksa); peringatan Revit baru hanya 2 peringatan analisis aliran sistem ("flow direction mismatch", "flow configuration … Preset"), bukan dari komponen; tanpa Warning komponen |
 | 4 idempoten | LULUS | 10 pipa + 5 fitting, ElementId identik setelah 2× NewSolution(true), Details `· kept` |
 | 5a geser cabang | LULUS | hanya fitting pada pipa yang berubah geometri dibuat ulang; 5 fitting = 5 joint |
 | 5b hapus kurva | LULUS | tee hilang (main menyatu), 4 fitting = 4 joint |
-| 5b fitting basi di ujung terbuka (Task 7) | GAGAL → diperbaiki, belum diverifikasi (menunggu deploy) | reducer tertinggal di ujung pipa, pipa tetap terpangkas |
+| 5b fitting basi di ujung terbuka (Task 7) | LULUS pasca-deploy f8b2d36 | B dihapus: elbow 3076629 + transition 3076631 dilepas di solve yang sama, ujung pipa A kembali ke 3000 mm dan bebas; solve ulang tanpa churn |
 | 5c hapus fitting manual | LULUS | tee dibuat lagi |
-| 5d unpin pipa | LULUS (+ temuan: diperbaiki, belum diverifikasi (menunggu deploy)) | pipa tak diubah, warning RIR; output null memutus elbow |
+| 5d unpin pipa | LULUS pasca-deploy f8b2d36 | riser 3076646 di-unpin + main digeser: Add Pipe "9 pipes" + warning unpinned, output 10 pipa valid, Add Pipe Connection tanpa warning, semua joint `kept`, elbow 3076687 tetap |
+| (a) input dikosongkan dgn elbow pereduksi | GAGAL pasca-deploy f8b2d36 → diperbaiki, menunggu deploy | 2 transition (3076614/619) tertinggal: input Binding yang tersambung tak pernah optional di RIR, komponen tidak solve |
 | 6 no Elbow rule | LULUS | Warning "…has no Elbow rule in its Routing Preferences.", joint lain jadi |
 | 6 diameter di luar tabel | LULUS | "Diameter 55 mm is not in the size table… Nearest size: 50 mm." |
-| 7 cap | LULUS | 5 OpenEnd → 5 cap, id tetap setelah solve ulang |
+| 7 cap | LULUS | jaringan 10 pipa penuh: 6 OpenEnd → 6 cap (3076689, 692, 694, 696, 698, 700), id tetap setelah 2× solve ulang |
 | 8 menu | LULUS | Document tersembunyi; Show all → tampil; Hide unused → hanya Boundary |
 
 Cek tambahan Task 8: tinggi mengikuti Z awal arrow (100 cm → 1000 mm); flag derajat/radian; ganti tipe
