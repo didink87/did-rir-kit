@@ -115,7 +115,7 @@ public static class SlopedRailingFactory
         }
 
         var floor = Floor.Create(doc, loops, spec.HostTypeId, spec.LevelId);
-        floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)?.Set(minZ - level.Elevation);
+        floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)?.Set(minZ - level.ProjectElevation);
         floor.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(HostComment);
         doc.Regenerate();
 
@@ -195,7 +195,7 @@ public static class SlopedRailingFactory
 
     private static CurveLoop PathLoop(SlopedRailingSpec spec, Level level)
     {
-        var pts = spec.Center.Select(p => new XYZ(p.X, p.Y, level.Elevation)).ToList();
+        var pts = spec.Center.Select(p => new XYZ(p.X, p.Y, level.ProjectElevation)).ToList();
         var loop = new CurveLoop();
         for (var i = 0; i + 1 < pts.Count; i++) loop.Append(Line.CreateBound(pts[i], pts[i + 1]));
         if (spec.Closed && pts.Count > 2) loop.Append(Line.CreateBound(pts[pts.Count - 1], pts[0]));

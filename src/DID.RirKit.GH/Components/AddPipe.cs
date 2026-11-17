@@ -81,7 +81,7 @@ public class AddPipe : ElementTrackerComponent
             {
                 Name = "Diameter",
                 NickName = "D",
-                Description = "Pipe diameter in Rhino model units. Empty keeps Revit's default for the pipe type",
+                Description = "Pipe diameter in Rhino model units. Empty leaves the diameter unchanged (new pipes get the pipe type's default)",
                 Optional = true
             }, ParamRelevance.Primary
         ),
@@ -208,10 +208,7 @@ public class AddPipe : ElementTrackerComponent
                 else
                 {
                     var lowestZ = GeometryEncoder.ToInternalLength(Math.Min(line.FromZ, line.ToZ));
-                    using var collector = new ARDB.FilteredElementCollector(document);
-                    var levels = collector.OfClass(typeof(ARDB.Level)).Cast<ARDB.Level>().OrderBy(l => l.Elevation).ToList();
-                    level = levels.LastOrDefault(l => l.Elevation <= lowestZ + document.Application.VertexTolerance) ??
-                        levels.FirstOrDefault() ??
+                    level = LevelPicker.AtOrBelow(document, lowestZ) ??
                         throw new RuntimeException("The document has no levels. Add one in Revit or connect 'Level'.");
                 }
 

@@ -18,18 +18,18 @@ public static class SlopedRailingTests
     private static XYZ P(double x, double y, double z) => new(x / Mm, y / Mm, z / Mm);
 
     private static SlopedRailingSpec Spec(Document doc, Level level, IReadOnlyList<XYZ> pts, bool closed, string sig = "t") =>
-        new(pts.Select(p => new XYZ(p.X, p.Y, p.Z + level.Elevation)).ToList(), closed, 100 / Mm, RailingTypeNamed(doc, "1100mm").Id,
+        new(pts.Select(p => new XYZ(p.X, p.Y, p.Z + level.ProjectElevation)).ToList(), closed, 100 / Mm, RailingTypeNamed(doc, "1100mm").Id,
             SlopedRailingFactory.ThinnestFloorTypeId(doc), level.Id, sig);
 
     // Height of the same railing type created flat.
     private static double FlatHeightMm(Document doc, Level level, string typeName = "1100mm")
     {
         var loop = new CurveLoop();
-        loop.Append(Line.CreateBound(new XYZ(50, 50, level.Elevation), new XYZ(50, 60, level.Elevation)));
+        loop.Append(Line.CreateBound(new XYZ(50, 50, level.ProjectElevation), new XYZ(50, 60, level.ProjectElevation)));
         var r = Railing.Create(doc, loop, RailingTypeNamed(doc, typeName).Id, level.Id);
         doc.Regenerate();
         var bb = r.get_BoundingBox(null);
-        var h = (bb.Max.Z - level.Elevation) * Mm;
+        var h = (bb.Max.Z - level.ProjectElevation) * Mm;
         doc.Delete(r.Id);
         return h;
     }
@@ -53,8 +53,8 @@ public static class SlopedRailingTests
         return (r, host, r.get_BoundingBox(null));
     }
 
-    private static double MaxMm(BoundingBoxXYZ bb, Level l) => (bb.Max.Z - l.Elevation) * Mm;
-    private static double MinMm(BoundingBoxXYZ bb, Level l) => (bb.Min.Z - l.Elevation) * Mm;
+    private static double MaxMm(BoundingBoxXYZ bb, Level l) => (bb.Max.Z - l.ProjectElevation) * Mm;
+    private static double MinMm(BoundingBoxXYZ bb, Level l) => (bb.Min.Z - l.ProjectElevation) * Mm;
 
     [LiveTest]
     public static void Sloped_Straight_FollowsRise(Document doc)
@@ -123,8 +123,8 @@ public static class SlopedRailingTests
         AssertNear(0, MinMm(bb, level), Tol, "min Z");
         var verts = host.GetSlabShapeEditor().SlabShapeVertices.Cast<SlabShapeVertex>().ToList();
         AssertTrue(verts.Count == 8, $"host should have 8 shape vertices, had {verts.Count}");
-        AssertNear(0, (verts.Min(v => v.Position.Z) - level.Elevation) * Mm, Tol, "host min vertex Z");
-        AssertNear(600, (verts.Max(v => v.Position.Z) - level.Elevation) * Mm, Tol, "host max vertex Z");
+        AssertNear(0, (verts.Min(v => v.Position.Z) - level.ProjectElevation) * Mm, Tol, "host min vertex Z");
+        AssertNear(600, (verts.Max(v => v.Position.Z) - level.ProjectElevation) * Mm, Tol, "host max vertex Z");
     }
 
     [LiveTest]
@@ -136,6 +136,42 @@ public static class SlopedRailingTests
         var (_, _, bb) = Build(doc, spec);
         AssertNear(-500, MinMm(bb, level), Tol, "min Z");
         AssertNear(500 + h, MaxMm(bb, level), Tol, "max Z");
+    }
+
+    [LiveTest]
+    public static void Sloped_ElevationBaseOffset_HostAtPoints(Document doc)
+    {
+        // Level.Elevation is relative to the Elevation Base; the strip points are internal coordinates.
+        var level = AnyLevel(doc);
+        var h = FlatHeightMm(doc, level);
+        OffsetElevationBase(doc, level, 2500 / Mm);
+        var spec = Spec(doc, level, new[] { P(0, 0, 0), P(3000, 0, 0), P(3000, 3000, 600), P(0, 3000, 600) }, true);
+        var (r, host, bb) = Build(doc, spec);
+        var verts = host.GetSlabShapeEditor().SlabShapeVertices.Cast<SlabShapeVertex>().ToList();
+        AssertNear(0, (verts.Min(v => v.Position.Z) - level.ProjectElevation) * Mm, Tol, "host min vertex Z");
+        AssertNear(600, (verts.Max(v => v.Position.Z) - level.ProjectElevation) * Mm, Tol, "host max vertex Z");
+        AssertNear(0, MinMm(bb, level), Tol, "railing min Z");
+        AssertNear(600 + h, MaxMm(bb, level), Tol, "railing max Z");
+        AssertTrue(r.HostId == host.Id, "railing host");
+    }
+
+    [LiveTest]
+    public static void LevelPicker_ElevationBaseOffset(Document doc)
+    {
+        var level = AnyLevel(doc);
+        var upper = Level.Create(doc, level.ProjectElevation + 3000 / Mm);
+        upper.ChangeTypeId(level.GetTypeId());
+        doc.Regenerate();
+        var gap = (upper.ProjectElevation - level.ProjectElevation) * Mm;
+        AssertTrue(gap > 2000, $"setup: upper level is {gap:0} mm above the lowest level");
+        OffsetElevationBase(doc, level, 2500 / Mm);
+        // Below the upper level's real height, but above its Elevation (which dropped by 2500 mm).
+        var z = upper.ProjectElevation - 500 / Mm;
+        var picked = LevelPicker.AtOrBelow(doc, z);
+        AssertTrue(picked is not null && picked.Id != upper.Id && picked.ProjectElevation <= z,
+            $"picked '{picked?.Name}' for a point 500 mm below '{upper.Name}'");
+        AssertTrue(LevelPicker.AtOrBelow(doc, upper.ProjectElevation + 100 / Mm)?.Id == upper.Id, "point just above the upper level");
+        AssertTrue(LevelPicker.AtOrBelow(doc, level.ProjectElevation - 10000 / Mm)?.Id == level.Id, "point below every level picks the lowest");
     }
 
     [LiveTest]
@@ -160,7 +196,7 @@ public static class SlopedRailingTests
     {
         var level = AnyLevel(doc);
         var h = FlatHeightMm(doc, level);
-        var level2 = Level.Create(doc, level.Elevation + 3000 / Mm);
+        var level2 = Level.Create(doc, level.ProjectElevation + 3000 / Mm);
         var specA = Spec(doc, level, new[] { P(0, 0, 0), P(0, 5000, 1000) }, false);
         var (r, _, _) = Build(doc, specA);
         var specB = specA with { LevelId = level2.Id };
@@ -196,7 +232,7 @@ public static class SlopedRailingTests
     {
         var level = AnyLevel(doc);
         var loop = new CurveLoop();
-        loop.Append(Line.CreateBound(new XYZ(0, 0, level.Elevation), new XYZ(0, 10, level.Elevation)));
+        loop.Append(Line.CreateBound(new XYZ(0, 0, level.ProjectElevation), new XYZ(0, 10, level.ProjectElevation)));
         var r = Railing.Create(doc, loop, RailingTypeNamed(doc, "1100mm").Id, level.Id);
         AssertTrue(!RailingSource.TryRead(r, out _), "no data before write");
         RailingSource.Write(r, "sig-123");

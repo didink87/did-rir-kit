@@ -34,7 +34,7 @@ public static class FloorTests
     public static void Floor_FlatBoundary_AngleOnly(Document doc)
     {
         var level = AnyLevel(doc);
-        var z = level.Elevation;
+        var z = level.ProjectElevation;
         var vertices = new List<Vec3>
         {
             new(0, 0, z),
@@ -119,13 +119,13 @@ public static class FloorTests
 
     private static Line ArrowAlongY(Level level)
     {
-        var lift = new XYZ(0, 0, level.Elevation);
+        var lift = new XYZ(0, 0, level.ProjectElevation);
         return Line.CreateBound(Mm(0, 0, 0) + lift, Mm(0, DepthMm, 0) + lift);
     }
 
     private static Floor CreateRect(Document doc, Level level, Line arrow, double riseOverRun)
     {
-        var loops = new List<CurveLoop> { RectangleMm(0, 0, WidthMm, DepthMm, level.Elevation) };
+        var loops = new List<CurveLoop> { RectangleMm(0, 0, WidthMm, DepthMm, level.ProjectElevation) };
         var floor = SlopedFloorFactory.Create(doc, loops, AnyFloorType(doc).Id, level.Id,
             structural: false, arrow, riseOverRun);
         AssertTrue(floor is not null, "SlopedFloorFactory.Create returned null");

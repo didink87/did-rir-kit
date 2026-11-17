@@ -21,9 +21,27 @@ public static class Fixtures
     public static Level AnyLevel(Document doc)
     {
         return new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>()
-            .OrderBy(l => l.Elevation)
+            .OrderBy(l => l.ProjectElevation)
             .FirstOrDefault()
             ?? throw new LiveAssertException("fixture: document has no level");
+    }
+
+    /// <summary>
+    /// Moves the Project Base Point up by <paramref name="feet"/> so that, for levels whose type uses
+    /// Elevation Base = Project Base Point, Level.Elevation no longer equals Level.ProjectElevation.
+    /// Asserts the setup worked on <paramref name="level"/>. Rolled back with the test's SubTransaction.
+    /// </summary>
+    public static void OffsetElevationBase(Document doc, Level level, double feet)
+    {
+        var basePoint = BasePoint.GetProjectBasePoint(doc);
+        if (basePoint.Pinned) basePoint.Pinned = false;
+        var levelType = (LevelType)doc.GetElement(level.GetTypeId());
+        levelType.get_Parameter(BuiltInParameter.LEVEL_RELATIVE_BASE_TYPE)?.Set(0); // 0 = Project Base Point
+        ElementTransformUtils.MoveElement(doc, basePoint.Id, new XYZ(0, 0, feet));
+        doc.Regenerate();
+        var offset = (level.ProjectElevation - level.Elevation) * MmPerFoot;
+        if (Math.Abs(offset - feet * MmPerFoot) > 1.0)
+            throw new LiveAssertException($"setup: elevation base offset is {offset:0.#} mm, expected {feet * MmPerFoot:0.#} mm");
     }
 
     public static PipeType PipeTypeNamed(Document doc, string name)
