@@ -59,8 +59,8 @@ static class Inputs
     }
 
     /// <summary>
-    /// Every item of the tree input named <paramref name="name"/>, all branches flattened in path order
-    /// (nulls kept). False when the input is not on the component or has no data. Never throws.
+    /// Every item of the tree input named <paramref name="name"/>, all branches flattened in stored path order
+    /// (nulls kept; items that are not <typeparamref name="T"/> become null). False when the input is not on the component or has no data. Never throws.
     /// </summary>
     public static bool TryGetFlatTree<T>(IGH_Component c, IGH_DataAccess DA, string name, out List<T> values) where T : class, IGH_Goo
     {
@@ -70,11 +70,18 @@ static class Inputs
             var index = c.Params.IndexOfInputParam(name);
             if (index < 0) return false;
 
-            if (!DA.GetDataTree(index, out GH_Structure<T> tree) || tree is null) return false;
+            // Not DA.GetDataTree: it needs the param's exact goo type and shows a breakpoint dialog on mismatch.
+            var tree = c.Params.Input[index].VolatileData;
+            if (tree is null) return false;
 
             var data = new List<T>(tree.DataCount);
-            foreach (var branch in tree.Branches)
-                data.AddRange(branch);
+            foreach (var path in tree.Paths)
+            {
+                var branch = tree.get_Branch(path);
+                if (branch is null) continue;
+                foreach (var item in branch)
+                    data.Add((item as T)!);   // null or non-T items become null
+            }
             if (data.Count == 0) return false;
 
             values = data;
