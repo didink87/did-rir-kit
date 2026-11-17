@@ -21,6 +21,7 @@ namespace DID.RirKit.GH.Components;
 public class SplitPipeCurves : Component
 {
     public override Guid ComponentGuid => new("FF0307E5-BE5C-479F-A8A0-354C6379D0BB");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("SplitPipeCurves");
 
     public SplitPipeCurves() : base
     (

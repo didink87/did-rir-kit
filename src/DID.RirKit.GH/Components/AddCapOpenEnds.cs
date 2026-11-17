@@ -15,6 +15,7 @@ namespace DID.RirKit.GH.Components;
 public class AddCapOpenEnds : ElementTrackerComponent
 {
     public override Guid ComponentGuid => new("CCE1A4EC-63B3-459A-8B68-84A6EBCF2516");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("PipeCap");
 
     public AddCapOpenEnds() : base
     (

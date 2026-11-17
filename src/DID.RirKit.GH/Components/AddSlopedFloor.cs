@@ -23,6 +23,7 @@ namespace DID.RirKit.GH.Components;
 public class AddSlopedFloor : ElementTrackerComponent
 {
     public override Guid ComponentGuid => new("1AF05789-CD5D-4117-A0B3-73161FCD724E");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("SlopedFloor");
 
     // Hide this port once the installed RIR ships its own 'Add Floor (Sloped)' (RIR 1.37+).
     static readonly bool OfficialComponentInstalled =

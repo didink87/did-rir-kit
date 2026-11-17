@@ -18,6 +18,7 @@ namespace DID.RirKit.GH.Components;
 public class AddPipe : ElementTrackerComponent
 {
     public override Guid ComponentGuid => new("8B1AB7CD-78B8-4E30-900F-DA24895CA4B4");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("Pipe");
 
     public AddPipe() : base
     (

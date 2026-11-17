@@ -22,6 +22,7 @@ namespace DID.RirKit.GH.Components;
 public class AddSlopedRailing : ElementTrackerComponent
 {
     public override Guid ComponentGuid => new("B7D4F394-7B8A-46CC-A877-C92FD4EFA360");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("SlopedRailing");
 
     public override GH_Exposure Exposure => GH_Exposure.primary;
 
