@@ -104,13 +104,14 @@ public static class PipeJoiner
     /// every end of the joint are deleted, the routing preferences are checked
     /// (InvalidOperationException with the preflight message on failure) and a new fitting is made.
     /// </summary>
-    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<Pipe> pipes, FamilyInstance? previous)
+    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<Pipe> pipes, FamilyInstance? previous,
+                                  ICollection<ElementId>? keep = null)
     {
         if (joint.Kind == JointKind.OpenEnd)
             return new JoinResult(null, $"OpenEnd @ {Point(joint.Point)} · pipe {joint.Ends[0].PipeIndex} · no fitting", false);
         if (joint.Kind == JointKind.Unsupported)
         {
-            ReleasePrevious(previous);
+            ReleasePrevious(previous, keep);
             return new JoinResult(null, $"Unsupported @ {Point(joint.Point)} · {joint.Note}", false);
         }
 
@@ -119,7 +120,7 @@ public static class PipeJoiner
             return new JoinResult(existing, Detail(joint, ReducerCount(joint, pipes)) + " · kept", true);
 
         // The previous fitting is not this joint's: the caller's tracking will drop it, so its reducers go now.
-        ReleasePrevious(previous);
+        ReleasePrevious(previous, keep);
 
         // Clear whatever is attached here (the old fitting with its reducers, a cap, a stale fitting).
         foreach (var end in joint.Ends)
@@ -156,10 +157,11 @@ public static class PipeJoiner
     /// Deletes <paramref name="previous"/> together with its reducers (FittingChain.DeleteChainOf) when it
     /// is still valid. RIR's tracking deletes only the tracked main fitting it replaces or no longer
     /// receives, which would leave the reducers of that fitting behind, unconnected or dangling on a pipe
-    /// end. Call it for every tracked fitting that is not written back. Returns how many were deleted.
+    /// end. Call it for every tracked fitting that is not written back. Fittings in <paramref name="keep"/>
+    /// (written this solve) are never deleted. Returns how many were deleted.
     /// </summary>
-    public static int ReleasePrevious(FamilyInstance? previous) =>
-        previous is { IsValidObject: true } ? FittingChain.DeleteChainOf(previous) : 0;
+    public static int ReleasePrevious(FamilyInstance? previous, ICollection<ElementId>? keep = null) =>
+        previous is { IsValidObject: true } ? FittingChain.DeleteChainOf(previous, keep) : 0;
 
     /// <summary>"Kind @ (x, y, z) mm · pipes a, b": the joint as shown in details and messages.</summary>
     public static string Describe(Joint joint) => Detail(joint, 0);

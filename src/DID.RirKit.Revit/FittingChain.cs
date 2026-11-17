@@ -28,21 +28,39 @@ public static class FittingChain
     }
 
     /// <summary>
-    /// <paramref name="fitting"/> followed by every pipe fitting reachable from it through
-    /// fitting-to-fitting connections (its reducers, for example). Pipes and other elements stop the
-    /// walk and are never included. Empty when <paramref name="fitting"/> is no longer valid.
+    /// <paramref name="fitting"/> followed by the reducers attached to it: pipe fittings with at most two
+    /// physical connectors (transitions, couplings) reached through fitting-to-fitting connections.
+    /// A fitting with more connectors (another joint's tee or elbow, or one the user placed) stops the
+    /// walk, and so does any id in <paramref name="keep"/> (for example fittings written this solve).
+    /// Pipes and other elements are never included. Empty when <paramref name="fitting"/> is no longer
+    /// valid or is itself in <paramref name="keep"/>.
     /// </summary>
-    public static IReadOnlyList<FamilyInstance> Of(FamilyInstance fitting)
+    public static IReadOnlyList<FamilyInstance> Of(FamilyInstance fitting, ICollection<ElementId>? keep = null)
     {
         var result = new List<FamilyInstance>();
-        if (fitting is null || !fitting.IsValidObject) return result;
+        if (fitting is null || !fitting.IsValidObject || keep?.Contains(fitting.Id) == true) return result;
 
         result.Add(fitting);
         var visited = new HashSet<ElementId> { fitting.Id };
-        var queue = new Queue<Connector>();
-        if (fitting.MEPModel?.ConnectorManager?.Connectors is ConnectorSet connectors)
-            foreach (Connector c in connectors) queue.Enqueue(c);
-        Follow(queue, visited, result);
+        var queue = new Queue<FamilyInstance>();
+        queue.Enqueue(fitting);
+        while (queue.Count > 0)
+        {
+            foreach (Connector connector in Connectors(queue.Dequeue()))
+            {
+                if (!IsPhysical(connector) || !connector.IsConnected) continue;
+                foreach (Connector other in connector.AllRefs)
+                {
+                    if (!IsPhysical(other)) continue;
+                    if (other.Owner is not FamilyInstance next || !IsPipeFitting(next)) continue;
+                    if (keep?.Contains(next.Id) == true || !visited.Add(next.Id)) continue;
+                    if (Connectors(next).Count(IsPhysical) > 2) continue; // not a reducer: leave it alone
+
+                    result.Add(next);
+                    queue.Enqueue(next);
+                }
+            }
+        }
         return result;
     }
 
@@ -51,14 +69,17 @@ public static class FittingChain
     /// fitting that is being dropped, because RIR's tracking would delete only the fitting itself and
     /// leave its reducers behind. Returns how many fittings were deleted.
     /// </summary>
-    public static int DeleteChainOf(FamilyInstance fitting)
+    public static int DeleteChainOf(FamilyInstance fitting, ICollection<ElementId>? keep = null)
     {
-        var chain = Of(fitting);
+        var chain = Of(fitting, keep);
         if (chain.Count == 0) return 0;
         var doc = chain[0].Document;
         doc.Delete(chain.Select(f => f.Id).ToList());
         return chain.Count;
     }
+
+    private static IEnumerable<Connector> Connectors(FamilyInstance fitting) =>
+        fitting.MEPModel?.ConnectorManager?.Connectors?.Cast<Connector>() ?? Enumerable.Empty<Connector>();
 
     private static void Follow(Queue<Connector> queue, HashSet<ElementId> visited, List<FamilyInstance> result)
     {

@@ -38,9 +38,9 @@ Untuk tipe Revit di skrip Rhino C#: baris `// r "C:\Program Files\Autodesk\Revit
 | 4 idempoten | LULUS | 10 pipa + 5 fitting, ElementId identik setelah 2× NewSolution(true), Details `· kept` |
 | 5a geser cabang | LULUS | hanya fitting pada pipa yang berubah geometri dibuat ulang; 5 fitting = 5 joint |
 | 5b hapus kurva | LULUS | tee hilang (main menyatu), 4 fitting = 4 joint |
-| 5b fitting basi di ujung terbuka (Task 7) | GAGAL → diperbaiki 2d4b5d7 | reducer tertinggal di ujung pipa, pipa tetap terpangkas |
+| 5b fitting basi di ujung terbuka (Task 7) | GAGAL → diperbaiki, belum diverifikasi (menunggu deploy) | reducer tertinggal di ujung pipa, pipa tetap terpangkas |
 | 5c hapus fitting manual | LULUS | tee dibuat lagi |
-| 5d unpin pipa | LULUS (+ temuan) | pipa tak diubah, warning RIR; output null memutus elbow → diperbaiki 2d4b5d7 |
+| 5d unpin pipa | LULUS (+ temuan: diperbaiki, belum diverifikasi (menunggu deploy)) | pipa tak diubah, warning RIR; output null memutus elbow |
 | 6 no Elbow rule | LULUS | Warning "…has no Elbow rule in its Routing Preferences.", joint lain jadi |
 | 6 diameter di luar tabel | LULUS | "Diameter 55 mm is not in the size table… Nearest size: 50 mm." |
 | 7 cap | LULUS | 5 OpenEnd → 5 cap, id tetap setelah solve ulang |

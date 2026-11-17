@@ -118,28 +118,29 @@ public class AddPipeConnection : ElementTrackerComponent
         var fittings = new List<ARDB.FamilyInstance?>();
         var details = new List<string>();
 
-        // The fittings tracked by the previous solve. Read once, on the last iteration, after every position was written.
-        var leftovers = IsLastIteration(DA) ?
-            Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc)
-                .Where(f => f is { IsValidObject: true } && !writtenFittings.Contains(f.Id)).ToList() :
-            new List<ARDB.FamilyInstance>();
+        // Only the last iteration releases tracked fittings; it enters the document even with no pipes
+        // when the previous solve tracked any fitting (input emptied).
+        var lastIteration = IsLastIteration(DA);
+        var anyTracked = lastIteration &&
+            Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc).Any(f => f is { IsValidObject: true });
 
-        if (pipes.Count > 0 || leftovers.Count > 0)
+        if (pipes.Count > 0 || anyTracked)
         {
             UpdateDocument(doc, () =>
             {
                 if (pipes.Count > 0)
                     JoinAll(doc, pipes, fittings, details);
 
-                if (!IsLastIteration(DA)) return;
+                if (!lastIteration) return;
 
-                // Tracked fittings not written back this solve (their joint is gone, or the input is empty).
-                // RIR's tracking deletes only the fitting itself; release its reducers with it, then put the
-                // pipe ends they trimmed back to their source points.
+                // Now that every position was written: the fittings tracked by the previous solve that were
+                // not written back (their joint is gone, or the input is empty). RIR's tracking deletes only the
+                // fitting itself; release its reducers with it, then put the pipe ends they trimmed back to
+                // their source points. Fittings written this solve are never touched.
                 int released = 0;
                 foreach (var old in Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc).ToList())
                     if (old is { IsValidObject: true } && !writtenFittings.Contains(old.Id))
-                        released += PipeJoiner.ReleasePrevious(old);
+                        released += PipeJoiner.ReleasePrevious(old, writtenFittings);
 
                 var alive = solvedPipes.Where(p => p.IsValidObject).ToList();
                 if (alive.Count > 0)
@@ -189,7 +190,7 @@ public class AddPipeConnection : ElementTrackerComponent
             try
             {
                 // Join releases a previous fitting it does not keep, with its reducers.
-                var result = PipeJoiner.Join(doc, joint, pipes, previous);
+                var result = PipeJoiner.Join(doc, joint, pipes, previous, writtenFittings);
                 fitting = result.Fitting;
                 fittings.Add(result.Fitting);
                 details.Add(result.Detail);

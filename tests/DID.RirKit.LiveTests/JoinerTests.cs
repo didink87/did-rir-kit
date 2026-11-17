@@ -439,6 +439,44 @@ public static class JoinerTests
     }
 
     [LiveTest]
+    public static void FittingChain_DeleteChainOf_SparesKeptFittings(Document doc)
+    {
+        int before = FittingCount(doc);
+        var (_, _, _, elbow) = ReducingElbow(doc, Mm(0, 0, Z));
+        var transition = FittingChain.Of(elbow).Single(f => f.Id != elbow.Id);
+
+        var keep = new HashSet<ElementId> { transition.Id };
+        AssertTrue(FittingChain.Of(elbow, keep).Select(f => f.Id).SequenceEqual(new[] { elbow.Id }), "a kept reducer is not part of the chain");
+        AssertTrue(FittingChain.Of(transition, keep).Count == 0, "a kept fitting has no chain");
+
+        int deleted = FittingChain.DeleteChainOf(elbow, keep);
+        doc.Regenerate();
+        AssertTrue(deleted == 1 && !elbow.IsValidObject && transition.IsValidObject, $"only the elbow should go (deleted {deleted})");
+        AssertTrue(FittingCount(doc) == before + 1, $"the kept transition stays, found {FittingCount(doc) - before:+0;-0}");
+    }
+
+    [LiveTest]
+    public static void FittingChain_Of_StopsAtNonReducer(Document doc)
+    {
+        // A reducing tee: tee (3 connectors) + reducer. From the reducer, the tee is another joint's main
+        // fitting and must not be pulled into the reducer's chain; from the tee, the reducer is.
+        var node = Mm(0, 0, Z);
+        var type = PipeTypeNamed(doc, "Default").Id;
+        var m1 = PipeFactory.Create(doc, Spec(doc, Mm(-3000, 0, Z), node, 100, type));
+        var m2 = PipeFactory.Create(doc, Spec(doc, node, Mm(3000, 0, Z), 100, type));
+        var br = PipeFactory.Create(doc, Spec(doc, node, Mm(0, 3000, Z), 50, type));
+        doc.Regenerate();
+        var tee = doc.Create.NewTeeFitting(ConnectorNear(m1, node), ConnectorNear(m2, node), ConnectorNear(br, node));
+        doc.Regenerate();
+        var fromTee = FittingChain.Of(tee);
+        AssertTrue(fromTee.Count == 2, $"setup: tee + reducer expected, chain has {fromTee.Count}");
+        var reducer = fromTee.Single(f => f.Id != tee.Id);
+
+        var fromReducer = FittingChain.Of(reducer);
+        AssertTrue(fromReducer.Count == 1 && fromReducer[0].Id == reducer.Id, $"chain from the reducer should not include the tee, got {Ids(fromReducer.Select(f => f.Id))}");
+    }
+
+    [LiveTest]
     public static void Joiner_NeighbourRemoved_ReleasePrevious_FreesAndRestoresEnd(Document doc)
     {
         // The component's flow when one pipe of an elbow leaves the input: the elbow is a tracked fitting

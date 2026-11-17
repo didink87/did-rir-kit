@@ -111,29 +111,32 @@ public static class PipeTests
     }
 
     /// <summary>
-    /// Found in Task 12: after its fittings were deleted, a pipe in Project1 read system type -1
-    /// (undefined). Setting RBS_PIPING_SYSTEM_TYPE_PARAM then returned true but changed nothing, so
-    /// every solve re-updated it and Add Pipe Connection reported "mixed piping systems" at its joints.
-    /// Runs against any such pipe in the open document (inside the runner's rolled-back sub-transaction);
-    /// passes trivially when there is none.
+    /// Found in Task 12: a pipe in Project1 read system type -1 (undefined). Setting
+    /// RBS_PIPING_SYSTEM_TYPE_PARAM then returned true but changed nothing, so every solve re-updated
+    /// the pipe and Add Pipe Connection reported "mixed piping systems" at its joints. Deleting the
+    /// pipe's MEP system element reproduces that state deterministically.
     /// </summary>
     [LiveTest]
     public static void Pipe_Update_UndefinedSystemType_IsRepaired(Document doc)
     {
-        var undefined = new FilteredElementCollector(doc).OfClass(typeof(Pipe)).Cast<Pipe>()
-            .Where(p => p.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId() == ElementId.InvalidElementId)
-            .ToList();
-        var system = SystemNamed(doc, "Domestic Cold Water").Id;
-        foreach (var pipe in undefined)
-        {
-            var curve = (LocationCurve) pipe.Location;
-            var spec = new PipeSpec(system, pipe.GetTypeId(), pipe.ReferenceLevel.Id,
-                curve.Curve.GetEndPoint(0), curve.Curve.GetEndPoint(1), null);
-            PipeFactory.Update(pipe, spec, doc.Application.VertexTolerance);
-            doc.Regenerate();
-            var actual = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
-            AssertTrue(actual == system, $"pipe {pipe.Id}: system type still {actual}");
-        }
+        var spec = Spec(doc, Mm(0, 0, Z), Mm(3000, 0, Z), 50);
+        var pipe = PipeFactory.Create(doc, spec);
+        doc.Regenerate();
+        AssertTrue(pipe.MEPSystem is not null, "setup: a new pipe should get its own MEP system");
+        doc.Delete(pipe.MEPSystem!.Id);
+        doc.Regenerate();
+        var setup = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
+        AssertTrue(setup == ElementId.InvalidElementId, $"setup: system type should read undefined (-1), reads {setup}");
+
+        var tol = doc.Application.VertexTolerance;
+        var change = PipeFactory.Update(pipe, spec, tol);
+        doc.Regenerate();
+
+        AssertTrue(change == PipeChange.Updated, $"expected Updated, got {change}");
+        var actual = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
+        AssertTrue(actual == spec.SystemTypeId, $"system type should be repaired to {spec.SystemTypeId}, is {actual}");
+        var again = PipeFactory.Update(pipe, spec, tol);
+        AssertTrue(again == PipeChange.Unchanged, $"second update should be Unchanged, got {again}");
     }
 
     [LiveTest]
