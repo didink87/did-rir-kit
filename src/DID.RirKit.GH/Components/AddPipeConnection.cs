@@ -50,9 +50,7 @@ public class AddPipeConnection : ElementTrackerComponent
                 Name = "Pipes",
                 NickName = "P",
                 Description = "Pipes to connect. Pipe ends that meet at one point form one joint",
-                Access = GH_ParamAccess.list,
-                // Optional so an empty input still solves: the fittings made before are then removed with their reducers.
-                Optional = true
+                Access = GH_ParamAccess.list
             }, ParamRelevance.Binding
         ),
     };
@@ -87,20 +85,25 @@ public class AddPipeConnection : ElementTrackerComponent
 
     readonly List<Joint> solvedJoints = new();
 
-    // Across the iterations of one solve: fittings written back, and every valid input pipe.
+    // Across the iterations of one solve: fittings written back, every valid input pipe, the document.
     readonly HashSet<ARDB.ElementId> writtenFittings = new();
     readonly List<ARDB.Plumbing.Pipe> solvedPipes = new();
+    ARDB.Document? solvedDocument;
 
     protected override void BeforeSolveInstance()
     {
         solvedJoints.Clear();
         writtenFittings.Clear();
         solvedPipes.Clear();
+        solvedDocument = null;
         base.BeforeSolveInstance();
     }
 
     protected override void AfterSolveInstance()
     {
+        // Before base: the tracking streams and the transaction chain are still open here, and this also
+        // runs when no iteration did (a wired Pipes input with no data is never optional in RIR's ZUI).
+        ReleaseDroppedFittings();
         base.AfterSolveInstance();
         Message = JointClassifier.Summarize(solvedJoints);
     }
@@ -109,8 +112,8 @@ public class AddPipeConnection : ElementTrackerComponent
     {
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var docGoo) || !docGoo.IsValid) return;
         var doc = docGoo.Value;
+        solvedDocument = doc;
 
-        // An empty input still solves (the input is optional) so the fittings made before are released.
         GhInputs.TryGetList<RirTypes.Element>(this, DA, "Pipes", out var goos);
         var pipes = ValidPipes(goos, doc);
         solvedPipes.AddRange(pipes);
@@ -118,42 +121,47 @@ public class AddPipeConnection : ElementTrackerComponent
         var fittings = new List<ARDB.FamilyInstance?>();
         var details = new List<string>();
 
-        // Only the last iteration releases tracked fittings; it enters the document even with no pipes
-        // when the previous solve tracked any fitting (input emptied).
-        var lastIteration = IsLastIteration(DA);
-        var anyTracked = lastIteration &&
-            Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc).Any(f => f is { IsValidObject: true });
-
-        if (pipes.Count > 0 || anyTracked)
-        {
-            UpdateDocument(doc, () =>
-            {
-                if (pipes.Count > 0)
-                    JoinAll(doc, pipes, fittings, details);
-
-                if (!lastIteration) return;
-
-                // Now that every position was written: the fittings tracked by the previous solve that were
-                // not written back (their joint is gone, or the input is empty). RIR's tracking deletes only the
-                // fitting itself; release its reducers with it, then put the pipe ends they trimmed back to
-                // their source points. Fittings written this solve are never touched.
-                int released = 0;
-                foreach (var old in Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc).ToList())
-                    if (old is { IsValidObject: true } && !writtenFittings.Contains(old.Id))
-                        released += PipeJoiner.ReleasePrevious(old, writtenFittings);
-
-                var alive = solvedPipes.Where(p => p.IsValidObject).ToList();
-                if (alive.Count > 0)
-                {
-                    doc.Regenerate();
-                    if (PipeJoiner.RestoreTrimmedFreeEnds(alive, doc.Application.VertexTolerance) > 0 || released > 0)
-                        doc.Regenerate();
-                }
-            });
-        }
+        if (pipes.Count > 0)
+            UpdateDocument(doc, () => JoinAll(doc, pipes, fittings, details));
 
         DA.SetDataList(_Connections_, fittings);
         DA.SetDataList(_Details_, details);
+    }
+
+    /// <summary>
+    /// After every position was written: the fittings tracked by the previous solve that were not written
+    /// back (their joint is gone, or the input is empty). RIR's tracking deletes only the fitting itself;
+    /// release its reducers with it, then put the pipe ends they trimmed back to their source points.
+    /// Fittings written this solve are never touched.
+    /// </summary>
+    void ReleaseDroppedFittings()
+    {
+        var doc = solvedDocument ?? (RirParams.Document.TryGetCurrentDocument(this, out var current) ? current.Value : null);
+        if (doc is null || !doc.IsValidObject) return;
+
+        try
+        {
+            var dropped = Params.TrackedElements<ARDB.FamilyInstance>(_Connections_, doc)
+                .Where(f => f is { IsValidObject: true } && !writtenFittings.Contains(f.Id)).ToList();
+            var alive = solvedPipes.Where(p => p.IsValidObject).ToList();
+            if (dropped.Count == 0 && alive.Count == 0) return;
+
+            UpdateDocument(doc, () =>
+            {
+                int released = 0;
+                foreach (var old in dropped)
+                    released += PipeJoiner.ReleasePrevious(old, writtenFittings);
+
+                if (alive.Count == 0) return;
+                doc.Regenerate();
+                if (PipeJoiner.RestoreTrimmedFreeEnds(alive, doc.Application.VertexTolerance) > 0 || released > 0)
+                    doc.Regenerate();
+            });
+        }
+        catch (Exception e) when (e is InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Fittings no longer used could not be released: {e.Message}");
+        }
     }
 
     /// <summary>Restore → Regenerate → CollectEnds → Classify → Join per joint, one tracked position per joint that is not an open end.</summary>
@@ -216,13 +224,6 @@ public class AddPipeConnection : ElementTrackerComponent
             AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"{unsupported} joint{(unsupported == 1 ? " is" : "s are")} not supported and got no fitting. See Details.");
     }
 
-    /// <summary>True on the last iteration of this solve: one per branch of the Pipes input (list access).</summary>
-    bool IsLastIteration(IGH_DataAccess DA)
-    {
-        var index = Params.IndexOfInputParam("Pipes");
-        var branches = index < 0 ? 0 : Params.Input[index].VolatileData.PathCount;
-        return DA.Iteration >= Math.Max(branches, 1) - 1;
-    }
 
     /// <summary>
     /// Pipes of <paramref name="doc"/> in input order, each once. Nulls, non-pipes, pipes of another
