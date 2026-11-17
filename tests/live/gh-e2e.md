@@ -81,3 +81,26 @@ Input semua dokumen GH sementara dikosongkan lalu disolve; dokumen di-dispose. T
 (F1, build lama) dan tipe pipa uji "RirKit Test NoElbow" dihapus lewat Revit MCP. Kurva contoh, layer
 `MEP::Pipes` dan `MEP` dihapus dari dokumen Rhino. Project1: 0 pipa, 0 fitting, 0 lantai, 12 pipe type.
 Tidak ada yang disimpan.
+
+## Run akhir 2026-11-17
+
+Build terpasang fe3c42d (termasuk c3d0d44), DLL 09:36. Project1 awal: 0 pipa, 0 fitting, 0 lantai, 12 pipe type, 3 warning (duplikat "Type Mark", sudah ada sebelumnya).
+
+| Langkah | Hasil | Bukti (id / jumlah) |
+| --- | --- | --- |
+| 1 termuat | LULUS | 6 komponen (5 RI Tools + DID Sloped Railing RIR), LoadingExceptions 0 |
+| 2a lantai 10° | LULUS | lantai 3076597, `10.00° · 17.6%`, dZ 705,31 mm |
+| 2c solve ulang | LULUS | id tetap 3076597 |
+| 2d slope 5° | LULUS | id tetap 3076597, `5.00° · 8.7%`, dZ 349,95 mm |
+| 2e boundary kosong | LULUS | lantai terhapus (0) |
+| 3 jaringan contoh | LULUS | 10 pipa 3076606…3076633; Cross 3076646, Tee 3076649/3076657, Bend 3076652/3076659; `Elbow 2, Tee 2, Cross 1`; 20/20 ujung pipa IsConnected; komponen tanpa warning; Revit hanya menambah 1 catatan analisis aliran sistem ("…flow configuration set to Preset or System") |
+| 4 idempoten | LULUS | 21 id (10 pipa + 5 fitting + 6 cap) identik setelah 2× NewSolution(true) |
+| (a) input dikosongkan, elbow pereduksi | LULUS | 2 bend + 2 transition (3076694, 3076699) hilang dalam SATU solve; solve ulang tanpa churn |
+| 5b tetangga dihapus | LULUS | bend 3076709 + transition 3076711 hilang di solve yang sama; ujung pipa A 3076701 kembali ke 3000 mm dan bebas; solve ulang sama |
+| 5c fitting dihapus manual | LULUS | tee 3076657 dihapus → dibuat lagi 3076714, joint lain kept; solve ulang sama |
+| 5d pipa unpinned | LULUS | riser 3076618: Add Pipe `9 pipes` + warning unpinned, output 10 pipa valid, Add Pipe Connection tanpa warning, semua joint kept, ujung riser tetap 6000 mm |
+| 6 no Elbow rule | LULUS | Warning "…'RirKit Test NoElbow' has no Elbow rule in its Routing Preferences."; joint lain tetap jadi |
+| 6 diameter di luar tabel | LULUS | "Diameter 55 mm is not in the size table of pipe type 'Default'. Nearest size: 50 mm." |
+| 7 cap | LULUS | 6 OpenEnd → 6 cap (3076774, 3076776, 3076666, 3076668, 3076670, 3076672), id tetap setelah solve ulang |
+| 8 menu | LULUS | Document tersembunyi; Show all → 7 input; Hide unused → hanya Boundary |
+| 10 pembersihan | LULUS | input dikosongkan → tracking menghapus semua; TANPA hapus yatim manual; tipe uji dihapus; Project1 0/0/0, 12 pipe type, 3 warning; layer MEP dihapus; dokumen GH di-dispose |
