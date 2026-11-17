@@ -14,7 +14,7 @@ $root = $PSScriptRoot
 $ErrorActionPreference = "Continue"
 dotnet build (Join-Path $root "src\DID.RirKit.GH") -c Release --nologo -v q "-clp:ErrorsOnly"
 $ErrorActionPreference = "Stop"
-if ($LASTEXITCODE -ne 0) { Write-Host "Build gagal." -ForegroundColor Red; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host "Build failed." -ForegroundColor Red; exit 1 }
 
 $out = Join-Path $root "src\DID.RirKit.GH\bin\Release\net8.0-windows"
 $dest = Join-Path $env:APPDATA "Grasshopper\Libraries-Inside-Revit-$RevitYear\DID-RirKit"
@@ -49,5 +49,5 @@ if (Test-Path $legacy) {
     if (@(Get-ChildItem $legacy -Force).Count -eq 0) { Remove-Item $legacy -Force }
 }
 
-Write-Host "Terpasang ke $dest" -ForegroundColor Green
-if ($pending) { Write-Host "Revit sedang berjalan: versi baru aktif setelah Revit dibuka ulang." -ForegroundColor Yellow }
+Write-Host "Installed to $dest" -ForegroundColor Green
+if ($pending) { Write-Host "Revit is running: the new version loads after Revit restarts." -ForegroundColor Yellow }

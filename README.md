@@ -174,10 +174,13 @@ Ends connected to another element are left alone. The cap family comes from the 
 | `... is a foundation slab type. Use 'Add Foundation (Slab)' instead.` | Pick a normal floor type |
 | `Curve overlaps itself in plan. Split it into pieces ...` (Railing) | Split the curve so no piece overlaps itself in plan view |
 | `Curve N is not straight and was skipped.` (Split Pipe Curves) | Only straight segments become pipes. Approximate the arc with a polyline |
-| `Curve must be a straight line.` / `Curve is too short to become a pipe.` (Add Pipe) | Use Split Pipe Curves first; check the curve against Revit's short-curve tolerance (about 0.8 mm) |
+| `Curve must be a straight line.` / `Curve is too short to become a pipe.` (Add Pipe) | Use Split Pipe Curves first; check the curve against Revit's short-curve tolerance |
 | `Diameter N mm is not in the size table of pipe type 'X'. Nearest size: M mm.` | Warning only: the pipe is made with the exact diameter, but fittings may fail. Use a listed size |
 | `Pipe type 'X' has no <Elbow/Junction/Cross/Transition/Cap> rule in its Routing Preferences.` | Add the rule in Revit (Edit Type, Routing Preferences). See troubleshooting below |
-| `N joint(s) not supported and got no fitting. See Details.` | Five or more pipe ends at one point, or another shape the kit does not handle; read the matching Details line |
+| `N joint(s) is/are not supported and got no fitting. See Details.` (Add Pipe Connection) | Five or more pipe ends at one point, or another shape the kit does not handle; read the matching Details line |
+| `N item(s) is/are not a pipe and was/were ignored.` | Something other than a Revit pipe is wired to Pipes; remove it |
+| `N pipe(s) belong(s) to another document and was/were ignored. Connect 'Document' to choose the target document.` | The pipes are from a different Revit document than the target |
+| `N pipe(s) appear(s) more than once; each pipe is used once.` (Remark) | Duplicates in the Pipes input are used once; no action needed |
 | `<joint> · failed: ...` | Revit refused that fitting (routing rule or geometry); other joints continue |
 | RIR warning about an unpinned element (Add Pipe) | You unpinned a pipe in Revit; it is treated as "hands off" and the solve leaves it unchanged |
 

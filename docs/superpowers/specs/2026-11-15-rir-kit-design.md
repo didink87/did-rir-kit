@@ -190,7 +190,7 @@ Output: `Pipe` (a `HostObject` parameter, so it is wired directly to `Pipes` of 
 | 2 | at an angle | Elbow | 2 in the sample network |
 | 3 | two collinear + one branch | Tee (the collinear pair becomes main) | 2 in the sample network |
 | 4 | two collinear pairs | Cross | 1 in the sample network; a sliver gap of 0.5 mm still gives one Cross |
-| other | — | Unsupported, explained in Details | message `N joint(s) not supported` |
+| other | — | Unsupported, explained in Details | warning `N joint(s) is/are not supported and got no fitting. See Details.`; other input warnings: items that are not pipes, pipes of another document, pipes appearing more than once (see README) |
 
 Ends from different piping systems that coincide are not joined. The joint order follows P5. **Final tolerances**: ends are compared with `Application.VertexTolerance × 10` (feet) and an angle tolerance of `1e-3` rad; diameter idempotency uses `1e-6` ft; transition/diameter equality in the classifier uses `1e-9`.
 

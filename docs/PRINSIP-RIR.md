@@ -35,7 +35,7 @@ RIR loads Rhino and Grasshopper **into the Revit.exe process** [U]. Consequences
 
 ## 3. Transactions
 
-1. Every change to a Revit document must be inside a `Transaction` [U].
+1. Every change to a Revit document must be inside a `Transaction` [A].
 2. `TransactionalChainComponent` opens **one transaction chain per component per solve** and commits it in `AfterSolveInstance` [S]. All iterations of `SolveInstance` (for example 51 pipes) share one transaction. Do not create your own `Transaction` inside a derived component.
 3. Direct consequence: **a downstream component sees what the upstream component has committed.** An element created in an early iteration is not necessarily regenerated in a later iteration of the same component; call `doc.Regenerate()` when you need to read geometry or connectors of a newly created element [U].
 4. `Skip`/`Continue` mode wraps each element in a `SubTransaction` so one failure does not cancel the others [S]. **Throw `RhinoInside.Revit.GH.Exceptions.RuntimeException` for invalid input**: the base class turns it into a message and a `null` output, and the other items continue. A plain `ArgumentException` aborts the whole solve [U].
@@ -47,7 +47,7 @@ RIR loads Rhino and Grasshopper **into the Revit.exe process** [U]. Consequences
 This is the part of RIR that surprises people most.
 
 1. An output of Revit-element type is a **tracking param**. RIR records the elements each output produced (through Extensible Storage on the element) so the next solve can update the same elements instead of making duplicates [S].
-2. **Tracking is positional** [S, `ElementStream.cs:239-252`; U, see Findings 3]. The n-th element an output writes is paired with the n-th element of the previous solve. If what is written differs from the old one at that position, **the old one is deleted**. Surplus elements at the end of the stream are deleted when the stream closes.
+2. **Tracking is positional** [S, `ElementStream.cs:239-252`; U, see Findings 5]. The n-th element an output writes is paired with the n-th element of the previous solve. If what is written differs from the old one at that position, **the old one is deleted**. Surplus elements at the end of the stream are deleted when the stream closes.
 3. Consequence: if the input list shifts (one item inserted at the front), every element after it counts as "changed". A good component updates elements in place (`Reuse`) so the ElementId does not change. **Keep the output order stable**; sort by a deterministic key when the natural order is not fixed.
 4. The standard pattern for one element per iteration [S]:
 
@@ -87,8 +87,8 @@ Grasshopper.Kernel.GH_Component
 4. `Parameters.Document.TryGetDocumentOrCurrent(this, DA, "Document", out doc)` gives the active document when the Document input is unused [S].
 5. `Parameters.ElementType.GetDataOrDefault` and `Parameters.Level.GetDataOrDefault` give the default type or level when the input is empty [S].
 6. Inheriting from these base classes in an outside assembly is **allowed**: the classes are public, the members protected [S]. What is not available from outside is in section 7.
-7. **A wired `Binding` input is never optional.** RIR's ZUI (`ParameterSourcesChanged`) turns a wired Binding input back into non-optional, so setting `Optional = true` has no effect and the component does not solve when that input is empty [U, Findings 5]. Work that must run when the input becomes empty goes into `AfterSolveInstance`.
-8. `DA.GetDataTree<T>` requires the exact goo type (here `IGH_HostObject`) and, when the type does not match, shows a breakpoint dialog instead of throwing. Read the parameter's `VolatileData` and cast each item yourself [U, Findings 6].
+7. **A wired `Binding` input is never optional.** RIR's ZUI (`ParameterSourcesChanged`) turns a wired Binding input back into non-optional, so setting `Optional = true` has no effect and the component does not solve when that input is empty [U, Findings 6]. Work that must run when the input becomes empty goes into `AfterSolveInstance`.
+8. `DA.GetDataTree<T>` requires the exact goo type (here `IGH_HostObject`) and, when the type does not match, shows a breakpoint dialog instead of throwing. Read the parameter's `VolatileData` and cast each item yourself [U, Findings 7].
 
 ## 6. Revit element behavior that shapes the design
 
@@ -211,5 +211,5 @@ Every assumption in version 1 (or in the design) that turned out wrong, with the
 12. **Railing: Z of the path is ignored by the Revit API**, so the kit hosts the railing on a shaped strip (see 6, Railing) instead of passing a 3D path. A single-layer compound structure is rejected; use `SetLayers` with the minimum thickness.
 13. **A GH solve cannot be driven from the Rhino MCP.** `NewSolution` fails outside the Revit API context and an ExternalEvent of the MCP add-in is refused by RIR's tracking schema ("Writing of Entities of this Schema is not allowed to the current add-in"). It worked through RIR's internal `Revit.EnqueueIdlingAction` by reflection (`tests/live/gh-e2e.md`).
 14. **Fittings are created unpinned**, while RIR pins what it tracks. A fitting the user unpins can still be replaced.
-15. **Items that were [A] in version 1 and are now [U]**: units are feet internally (2.1); everything runs in a transaction (3.1); `IsConnected` on pipe ends (6.6); the arrow-less flat floor case (6.10); the routing-rule requirement (6.18).
+15. **Items that were [A] in version 1 and are now [U]**: units are feet internally (2.1); `IsConnected` on pipe ends (6.6); the flat-boundary arrow direction (6.10). New in this round (not in version 1): the routing-rule requirement (6.18) and unpinned-pipe behavior (6.19). The transaction rule (3.1) stays [A]: only the MCP template being inside a transaction was observed (3.6).
 16. **Item that stays [A]**: short-curve and vertex tolerance values (2.5), `IsValidObject` after rollback (General 3). The old statement "entity data rolls back with the SubTransaction" overstated the evidence; only the Schema's survival was tested.
