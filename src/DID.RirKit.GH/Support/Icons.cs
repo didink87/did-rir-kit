@@ -11,6 +11,8 @@ internal static class Icons
     {
         var asm = typeof(Icons).Assembly;
         using var stream = asm.GetManifestResourceStream($"DID.RirKit.GH.Resources.{name}.png");
-        return stream is null ? null! : new Bitmap(stream);
+        if (stream is null) return null!;
+        using var tmp = new Bitmap(stream);
+        return new Bitmap(tmp);
     }
 }
