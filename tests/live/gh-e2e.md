@@ -104,3 +104,17 @@ Build terpasang fe3c42d (termasuk c3d0d44), DLL 09:36. Project1 awal: 0 pipa, 0 
 | 7 cap | LULUS | 6 OpenEnd → 6 cap (3076774, 3076776, 3076666, 3076668, 3076670, 3076672), id tetap setelah solve ulang |
 | 8 menu | LULUS | Document tersembunyi; Show all → 7 input; Hide unused → hanya Boundary |
 | 10 pembersihan | LULUS | input dikosongkan → tracking menghapus semua; TANPA hapus yatim manual; tipe uji dihapus; Project1 0/0/0, 12 pipe type, 3 warning; layer MEP dihapus; dokumen GH di-dispose |
+
+## Multi-branch Add Pipe Connection (8c45553), 2026-11-17
+
+Build 8c45553 (DLL 13:39). Split Pipe Curves (3 curves, one branch per curve) → Add Pipe (CHILLED WATER, D 50 mm)
+→ Add Pipe Connection without Flatten, in Project1 via the `Document` input. Driven from Revit MCP (no Rhino MCP
+slot) with reflection/`dynamic` + `EnqueueIdlingAction`.
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| tree input, 3 branches | LULUS | `Elbow 2, Tee 2` (before the fix: `Elbow 2, Union 2`); Tee 3076623/3076626, Elbow 3076628/3076631; 10/10 joint pipe ends IsConnected |
+| solve ulang ×2 | LULUS | 11 id identik, semua `· kept` |
+| input Flatten | LULUS | hasil dan id sama |
+| file lama (Pipes list) | LULUS | dibuka ulang → Pipes `tree`, hasil dan id sama |
+| pembersihan | LULUS | Project1 0 pipa / 0 fitting, dokumen GH di-dispose, file dihapus, tanpa simpan |
