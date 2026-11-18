@@ -67,6 +67,25 @@ public static class Fixtures
             ?? throw new LiveAssertException($"fixture: duct type '{name}' ({shape}) not found");
     }
 
+    /// <summary>
+    /// Duplicate of the Round 'Default' duct type named 'DID Test Round Tee' whose only Junction rule is the
+    /// 'Round Tee' family (PreferredJunctionType Tee). Create it inside the test's rolled-back scope.
+    /// </summary>
+    public static DuctType RoundTeeType(Document doc)
+    {
+        var symbol = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+            .FirstOrDefault(s => s.FamilyName == "Round Tee")
+            ?? throw new LiveAssertException("fixture: family 'Round Tee' not loaded");
+        var type = (DuctType)DuctTypeOf(doc, ConnectorProfileType.Round).Duplicate("DID Test Round Tee");
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Junctions;
+        int old = manager.GetNumberOfRules(group);
+        manager.AddRule(group, new RoutingPreferenceRule(symbol.Id, "Round Tee"), manager.GetNumberOfRules(group));
+        for (int i = old - 1; i >= 0; i--) manager.RemoveRule(group, i);
+        manager.PreferredJunctionType = PreferredJunctionType.Tee;
+        return type;
+    }
+
     public static MechanicalSystemType DuctSystemNamed(Document doc, string name)
     {
         return new FilteredElementCollector(doc).OfClass(typeof(MechanicalSystemType)).Cast<MechanicalSystemType>()
