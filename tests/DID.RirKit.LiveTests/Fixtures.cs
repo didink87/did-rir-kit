@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Plumbing;
 
 namespace DID.RirKit.LiveTests;
@@ -56,6 +57,75 @@ public static class Fixtures
         return new FilteredElementCollector(doc).OfClass(typeof(PipingSystemType)).Cast<PipingSystemType>()
             .FirstOrDefault(t => t.Name == name)
             ?? throw new LiveAssertException($"fixture: piping system type '{name}' not found");
+    }
+
+    /// <summary>Duct type of the given shape (Round, Rectangular or Oval) by name.</summary>
+    public static DuctType DuctTypeOf(Document doc, ConnectorProfileType shape, string name = "Default")
+    {
+        return new FilteredElementCollector(doc).OfClass(typeof(DuctType)).Cast<DuctType>()
+            .FirstOrDefault(t => t.Name == name && t.Shape == shape)
+            ?? throw new LiveAssertException($"fixture: duct type '{name}' ({shape}) not found");
+    }
+
+    /// <summary>
+    /// Duplicate of the Round 'Default' duct type named 'DID Test Round Tee' whose only Junction rule is the
+    /// 'Round Tee' family (PreferredJunctionType Tee). Create it inside the test's rolled-back scope.
+    /// </summary>
+    public static DuctType RoundTeeType(Document doc)
+    {
+        var symbol = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+            .FirstOrDefault(s => s.FamilyName == "Round Tee")
+            ?? throw new LiveAssertException("fixture: family 'Round Tee' not loaded");
+        var type = (DuctType)DuctTypeOf(doc, ConnectorProfileType.Round).Duplicate("DID Test Round Tee");
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Junctions;
+        int old = manager.GetNumberOfRules(group);
+        manager.AddRule(group, new RoutingPreferenceRule(symbol.Id, "Round Tee"), manager.GetNumberOfRules(group));
+        for (int i = old - 1; i >= 0; i--) manager.RemoveRule(group, i);
+        manager.PreferredJunctionType = PreferredJunctionType.Tee;
+        return type;
+    }
+
+    /// <summary>
+    /// Duplicate of the pipe type 'Default' named 'DID Test Pipe Tap' whose only Junction rule is the pipe
+    /// 'Branch Connection - Welded - Generic' (a spud/tap family; works at 90 degrees only). Null when that
+    /// family is not loaded. Create it inside the test's rolled-back scope.
+    /// </summary>
+    public static PipeType? PipeTapType(Document doc)
+    {
+        var symbol = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+            .FirstOrDefault(s => s.FamilyName == "Branch Connection - Welded - Generic");
+        if (symbol is null) return null;
+        var type = (PipeType)PipeTypeNamed(doc, "Default").Duplicate("DID Test Pipe Tap");
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Junctions;
+        int old = manager.GetNumberOfRules(group);
+        manager.AddRule(group, new RoutingPreferenceRule(symbol.Id, "Branch Connection"), manager.GetNumberOfRules(group));
+        for (int i = old - 1; i >= 0; i--) manager.RemoveRule(group, i);
+        return type;
+    }
+
+    public static MechanicalSystemType DuctSystemNamed(Document doc, string name)
+    {
+        return new FilteredElementCollector(doc).OfClass(typeof(MechanicalSystemType)).Cast<MechanicalSystemType>()
+            .FirstOrDefault(t => t.Name == name)
+            ?? throw new LiveAssertException($"fixture: mechanical system type '{name}' not found");
+    }
+
+    /// <summary>
+    /// Duct on system 'Supply Air' between two points (feet). Sizes in mm; hMm is ignored for a Round type.
+    /// </summary>
+    public static Duct MakeDuct(Document doc, DuctType t, double wMm, double hMm, XYZ a, XYZ b)
+    {
+        var duct = Duct.Create(doc, DuctSystemNamed(doc, "Supply Air").Id, t.Id, AnyLevel(doc).Id, a, b);
+        if (t.Shape == ConnectorProfileType.Round)
+            duct.get_Parameter(BuiltInParameter.RBS_CURVE_DIAMETER_PARAM).Set(wMm / MmPerFoot);
+        else
+        {
+            duct.get_Parameter(BuiltInParameter.RBS_CURVE_WIDTH_PARAM).Set(wMm / MmPerFoot);
+            duct.get_Parameter(BuiltInParameter.RBS_CURVE_HEIGHT_PARAM).Set(hMm / MmPerFoot);
+        }
+        return duct;
     }
 
     /// <summary>The first floor type by name that is not a foundation slab.</summary>

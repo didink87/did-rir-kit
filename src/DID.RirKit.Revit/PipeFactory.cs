@@ -50,6 +50,9 @@ public static class PipeFactory
         // Before moving anything: a connected fitting would otherwise be dragged along or break.
         FittingChain.DeleteAt(pipe, 0);
         FittingChain.DeleteAt(pipe, 1);
+        // A direct (fitting-less) union would stay linked to the old neighbour and block SetSystemType.
+        FittingChain.DisconnectDirect(pipe, 0);
+        FittingChain.DisconnectDirect(pipe, 1);
 
         // Level before the curve, so a level change cannot shift the new curve afterwards.
         SetIdIfDifferent(pipe, BuiltInParameter.RBS_START_LEVEL_PARAM, spec.LevelId);

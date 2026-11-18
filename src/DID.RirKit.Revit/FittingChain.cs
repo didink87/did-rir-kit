@@ -13,11 +13,11 @@ namespace DID.RirKit.Revit;
 public static class FittingChain
 {
     /// <summary>
-    /// The pipe fittings (OST_PipeFitting) connected to end <paramref name="endIndex"/> (0 = start,
+    /// The pipe fittings (OST_PipeFitting or OST_DuctFitting) connected to end <paramref name="endIndex"/> (0 = start,
     /// 1 = end), following fitting-to-fitting connections (for example reducer then tee) until another
     /// non-fitting element is met. Pipes and other elements are never included.
     /// </summary>
-    public static IReadOnlyList<FamilyInstance> At(Pipe pipe, int endIndex)
+    public static IReadOnlyList<FamilyInstance> At(MEPCurve pipe, int endIndex)
     {
         var result = new List<FamilyInstance>();
         var visited = new HashSet<ElementId> { pipe.Id };
@@ -103,7 +103,7 @@ public static class FittingChain
     }
 
     /// <summary>Deletes the chain returned by <see cref="At"/>; returns how many fittings were deleted.</summary>
-    public static int DeleteAt(Pipe pipe, int endIndex)
+    public static int DeleteAt(MEPCurve pipe, int endIndex)
     {
         var ids = At(pipe, endIndex).Select(f => f.Id).ToList();
         if (ids.Count > 0) pipe.Document.Delete(ids);
@@ -111,10 +111,30 @@ public static class FittingChain
     }
 
     /// <summary>
+    /// Disconnects end <paramref name="endIndex"/> from any other pipe or duct it is joined to directly (a
+    /// fitting-less union made with ConnectTo). Fittings are not touched (see <see cref="DeleteAt"/>).
+    /// A curve that stays connected to a neighbour can ignore Duct.SetSystemType and keeps a stale link
+    /// after its joint is gone. Returns how many links were removed.
+    /// </summary>
+    public static int DisconnectDirect(MEPCurve pipe, int endIndex)
+    {
+        var connector = EndConnector(pipe, endIndex);
+        if (!connector.IsConnected) return 0;
+        int removed = 0;
+        foreach (Connector other in connector.AllRefs.Cast<Connector>().ToList())
+        {
+            if (!IsPhysical(other) || other.Owner is not MEPCurve || other.Owner.Id == pipe.Id) continue;
+            connector.DisconnectFrom(other);
+            removed++;
+        }
+        return removed;
+    }
+
+    /// <summary>
     /// The end connector (ConnectorType.End) closest to the source point of that end (PipeSource), or
     /// to that end of the LocationCurve when the pipe has no source.
     /// </summary>
-    public static Connector EndConnector(Pipe pipe, int endIndex)
+    public static Connector EndConnector(MEPCurve pipe, int endIndex)
     {
         if (endIndex is not (0 or 1))
             throw new ArgumentOutOfRangeException(nameof(endIndex), endIndex, "End index must be 0 or 1.");
@@ -136,5 +156,5 @@ public static class FittingChain
         (c.ConnectorType & ConnectorType.Physical) != 0;
 
     private static bool IsPipeFitting(FamilyInstance instance) =>
-        instance.Category?.BuiltInCategory == BuiltInCategory.OST_PipeFitting;
+        instance.Category?.BuiltInCategory is BuiltInCategory.OST_PipeFitting or BuiltInCategory.OST_DuctFitting;
 }

@@ -177,4 +177,109 @@ public class JointClassifierTests
     {
         Assert.Equal("No connections", JointClassifier.Summarize(Array.Empty<Joint>()));
     }
+
+    // ---- rectangular sizes, lateral, wye, tap ----
+    static PipeEnd R(int pipe, int end, double x, double y, double z, double ox, double oy, double oz, double w, double h, long sys = 1)
+        => new(pipe, end, new(x, y, z), new(ox, oy, oz), w, sys, h);
+
+    static readonly double S2 = Math.Sqrt(0.5);
+
+    [Fact] public void Classify_SameWidthDifferentHeight_IsTransition()
+    {
+        var j = Assert.Single(C(R(0, 1, 5, 0, 0, 1, 0, 0, 600, 300), R(1, 0, 5, 0, 0, -1, 0, 0, 600, 200)));
+        Assert.Equal(JointKind.Transition, j.Kind);
+    }
+
+    [Fact] public void Classify_SameRectSize_IsUnion()
+    {
+        var j = Assert.Single(C(R(0, 1, 5, 0, 0, 1, 0, 0, 600, 300), R(1, 0, 5, 0, 0, -1, 0, 0, 600, 300)));
+        Assert.Equal(JointKind.Union, j.Kind);
+    }
+
+    [Fact] public void Classify_RoundVsRectSameWidth_IsTransition()
+    {
+        var j = Assert.Single(C(R(0, 1, 5, 0, 0, 1, 0, 0, 300, 0), R(1, 0, 5, 0, 0, -1, 0, 0, 300, 300)));
+        Assert.Equal(JointKind.Transition, j.Kind);
+    }
+
+    [Fact] public void Classify_Tee_OrdersMainByArea()
+    {
+        var j = Assert.Single(C(
+            R(0, 1, 5, 0, 0, 1, 0, 0, 600, 300),
+            R(1, 0, 5, 0, 0, -1, 0, 0, 600, 300),
+            R(2, 0, 5, 0, 0, 0, 1, 0, 400, 400)));
+        Assert.Equal(JointKind.Tee, j.Kind);
+        Assert.Equal(2, j.Ends[2].PipeIndex);
+    }
+
+    [Fact] public void Classify_Branch45_IsLateral()
+    {
+        var j = Assert.Single(C(
+            E(0, 1, 5, 0, 0, 1, 0, 0, 0.2),
+            E(1, 0, 5, 0, 0, -1, 0, 0, 0.2),
+            E(2, 0, 5, 0, 0, S2, S2, 0, 0.1)));
+        Assert.Equal(JointKind.Lateral, j.Kind);
+        Assert.Equal(2, j.Ends[2].PipeIndex);
+    }
+
+    [Fact] public void Classify_Branch90_StaysTee()
+    {
+        var j = Assert.Single(C(
+            E(0, 1, 5, 0, 0, 1, 0, 0, 0.2),
+            E(1, 0, 5, 0, 0, -1, 0, 0, 0.2),
+            E(2, 0, 5, 0, 0, 0, 1, 0, 0.1)));
+        Assert.Equal(JointKind.Tee, j.Kind);
+    }
+
+    [Fact] public void Classify_ThreeNoStraightRun_IsWye()
+    {
+        var j = Assert.Single(C(
+            E(0, 1, 5, 0, 0, 1, 0, 0, 0.1),
+            E(1, 0, 5, 0, 0, -S2, S2, 0, 0.3),
+            E(2, 0, 5, 0, 0, -S2, -S2, 0, 0.2)));
+        Assert.Equal(JointKind.Wye, j.Kind);
+        Assert.Equal(1, j.Ends[0].PipeIndex);
+    }
+
+    // Host body 0 runs (0,0,0)->(10,0,0); pipe 1 ends in the middle of it, pointing into it.
+    static PipeEnd TapEnd() => E(1, 0, 5, 0, 0, 0, -1, 0, 0.1);
+    static readonly CurveBody Host = new(0, new Vec3(0, 0, 0), new Vec3(10, 0, 0), 1);
+
+    [Fact] public void Classify_TapsOff_TouchingEnd_IsOpenEnd()
+    {
+        var j = Assert.Single(JointClassifier.Classify(new[] { TapEnd() }, Tol, Ang, null));
+        Assert.Equal(JointKind.OpenEnd, j.Kind);
+    }
+
+    [Fact] public void Classify_TapsOn_TouchingEnd_IsTap()
+    {
+        var j = Assert.Single(JointClassifier.Classify(new[] { TapEnd() }, Tol, Ang, new[] { Host }));
+        Assert.Equal(JointKind.Tap, j.Kind);
+        Assert.Equal(0, j.TapHost);
+        Assert.Equal(new Vec3(5, 0, 0), j.Point);
+    }
+
+    [Fact] public void Classify_TapsOn_SplitMain_StaysTee()
+    {
+        var r = JointClassifier.Classify(new[]
+        {
+            E(0, 1, 5, 0, 0, 1, 0, 0, 0.2), E(2, 0, 5, 0, 0, -1, 0, 0, 0.2), TapEnd(),
+        }, Tol, Ang, new[] { new CurveBody(0, new Vec3(0, 0, 0), new Vec3(5, 0, 0), 1), new CurveBody(2, new Vec3(5, 0, 0), new Vec3(10, 0, 0), 1) });
+        var j = Assert.Single(r);
+        Assert.Equal(JointKind.Tee, j.Kind);
+    }
+
+    [Fact] public void Classify_TapsOn_EndAtBodyEnd_NotTap()
+    {
+        var end = E(1, 0, 10, 0, 0, 0, -1, 0, 0.1);
+        var j = Assert.Single(JointClassifier.Classify(new[] { end }, Tol, Ang, new[] { Host }));
+        Assert.NotEqual(JointKind.Tap, j.Kind);
+    }
+
+    [Fact] public void Summarize_NewKindsOrder()
+    {
+        static Joint J(JointKind k) => new(k, Vec3.Zero, Array.Empty<PipeEnd>(), "");
+        var joints = new[] { JointKind.Tap, JointKind.Lateral, JointKind.Tap, JointKind.Elbow }.Select(J).ToList();
+        Assert.Equal("Elbow 1, Lateral 1, Tap 2", JointClassifier.Summarize(joints));
+    }
 }

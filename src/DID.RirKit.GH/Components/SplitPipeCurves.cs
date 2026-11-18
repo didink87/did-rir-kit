@@ -34,9 +34,44 @@ public class SplitPipeCurves : Component
     { }
 
     const string _Curves_ = "Curves";
+    const string _SplitAtTouch_ = "Split At Touch";
+    const string _SplitAtTouchDescription = "True (default) also splits every segment where another curve's end touches it. False only breaks polylines and polycurves into segments";
 
-    protected override void RegisterInputParams(GH_InputParamManager manager) =>
+    protected override void RegisterInputParams(GH_InputParamManager manager)
+    {
         manager.AddCurveParameter(_Curves_, "C", "Straight curves, polylines or polycurves made of straight segments", GH_ParamAccess.list);
+        AddSplitAtTouchInput(manager);
+    }
+
+    static void AddSplitAtTouchInput(GH_InputParamManager manager)
+    {
+        var index = manager.AddBooleanParameter(_SplitAtTouch_, "S", _SplitAtTouchDescription, GH_ParamAccess.item, true);
+        manager[index].Optional = true;
+    }
+
+    /// <summary>
+    /// A definition saved before Split At Touch existed has one input. It still loads: the missing input
+    /// is added at the end with the default (true), which gives the old behaviour.
+    /// </summary>
+    public override bool Read(GH_IO.Serialization.GH_IReader reader)
+    {
+        var ok = base.Read(reader);
+        if (Params.IndexOfInputParam(_SplitAtTouch_) < 0)
+        {
+            var param = new Param_Boolean
+            {
+                Name = _SplitAtTouch_,
+                NickName = "S",
+                Description = _SplitAtTouchDescription,
+                Access = GH_ParamAccess.item,
+                Optional = true
+            };
+            param.SetPersistentData(true);
+            Params.RegisterInputParam(param);
+            Params.OnParametersChanged();
+        }
+        return ok;
+    }
 
     protected override void RegisterOutputParams(GH_OutputParamManager manager) =>
         manager.AddCurveParameter(_Curves_, "C", "Pieces of each input curve. One branch {iteration; index} per input curve, in input order", GH_ParamAccess.tree);
@@ -67,7 +102,13 @@ public class SplitPipeCurves : Component
             }
         }
 
-        var pieces = SegmentSplitter.SplitAtTouchingEndpoints(segments, tolerance, minLength);
+        // Empty (or missing) Split At Touch = true, the behaviour before the input existed.
+        bool splitAtTouch = !GhInputs.TryGet(this, DA, _SplitAtTouch_, out bool touch) || touch;
+
+        // False: only the polyline/polycurve pieces, each curve's segments left as they are.
+        IReadOnlyList<IReadOnlyList<Segment3>> pieces = splitAtTouch
+            ? SegmentSplitter.SplitAtTouchingEndpoints(segments, tolerance, minLength)
+            : segments.Select(segment => (IReadOnlyList<Segment3>) new[] { segment }).ToList();
 
         var tree = new GH_Structure<GH_Curve>();
         for (int i = 0; i < curves.Count; ++i)

@@ -12,6 +12,9 @@ namespace DID.RirKit.Revit;
 /// <summary>Outcome of one joint: the main fitting (null when none is made), a one-line detail, and whether it was kept.</summary>
 public sealed record JoinResult(FamilyInstance? Fitting, string Detail, bool Reused);
 
+/// <summary>Fitting families chosen by the user for manually placed joints; null = pick automatically.</summary>
+public sealed record JoinOptions(FamilySymbol? Lateral = null, FamilySymbol? Wye = null);
+
 /// <summary>
 /// Creates the fitting for each joint between pipes, reusing a fitting that already connects the joint
 /// exactly. All lengths are in feet. Every method assumes a transaction is already open; none creates one.
@@ -26,7 +29,7 @@ public static class PipeJoiner
     /// line (PipeSource, untrimmed) when present, otherwise from the LocationCurve. SystemKey is the
     /// pipe's piping system type id. Coordinates are feet, copied into Vec3 as they are.
     /// </summary>
-    public static IReadOnlyList<PipeEnd> CollectEnds(IReadOnlyList<Pipe> pipes)
+    public static IReadOnlyList<PipeEnd> CollectEnds(IReadOnlyList<MEPCurve> pipes)
     {
         var ends = new List<PipeEnd>(pipes.Count * 2);
         for (int i = 0; i < pipes.Count; i++)
@@ -35,12 +38,24 @@ public static class PipeJoiner
             var (start, end) = SourceOrCurve(pipe);
             var s = ToVec(start);
             var e = ToVec(end);
-            double diameter = pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble();
-            long system = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId()?.Value ?? -1;
-            ends.Add(new PipeEnd(i, 0, s, (s - e).Unit(), diameter, system));
-            ends.Add(new PipeEnd(i, 1, e, (e - s).Unit(), diameter, system));
+            var (diameter, height) = MepSize.Of(pipe);
+            long system = MepSize.SystemKey(pipe);
+            ends.Add(new PipeEnd(i, 0, s, (s - e).Unit(), diameter, system, height));
+            ends.Add(new PipeEnd(i, 1, e, (e - s).Unit(), diameter, system, height));
         }
         return ends;
+    }
+
+    /// <summary>One straight body per curve (source line when stored), in feet, for tap detection.</summary>
+    public static IReadOnlyList<CurveBody> CollectBodies(IReadOnlyList<MEPCurve> curves)
+    {
+        var bodies = new List<CurveBody>(curves.Count);
+        for (int i = 0; i < curves.Count; i++)
+        {
+            var (start, end) = SourceOrCurve(curves[i]);
+            bodies.Add(new CurveBody(i, ToVec(start), ToVec(end), MepSize.SystemKey(curves[i])));
+        }
+        return bodies;
     }
 
     /// <summary>
@@ -56,22 +71,51 @@ public static class PipeJoiner
     /// then one that is not a straight two-way adapter (a reducer), then the lowest ElementId. The same
     /// chain therefore always yields the same element.
     /// </summary>
-    public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<Pipe> pipes)
+    public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
+        if (joint.Kind == JointKind.Tap) return FindExistingTap(joint, pipes);
+
         var chain = ExactChain(joint, pipes);
         if (chain is null) return null;
 
         var endKeys = joint.Ends
             .Select(e => Key(FittingChain.EndConnector(pipes[e.PipeIndex], e.EndIndex)))
             .ToHashSet();
-        var partType = PartTypeOf(joint.Kind);
+        var partTypes = PartTypesOf(joint.Kind);
         return chain
             .Where(f => ConnectedPhysical(f).Any(c => c.AllRefs.Cast<Connector>().Any(r => endKeys.Contains(Key(r)))))
-            .OrderBy(f => PartType(f) == partType ? 0 : 1)
+            .OrderBy(f => partTypes.Contains(PartTypeOfFitting(f)) ? 0 : 1)
             .ThenByDescending(f => ConnectedPhysical(f).Count())
             .ThenBy(f => IsStraightAdapter(f) ? 1 : 0)
             .ThenBy(f => f.Id.Value)
             .FirstOrDefault();
+    }
+
+    // The tap fitting joined to the branch end whose other connector sits on the host's Curve connector.
+    private static FamilyInstance? FindExistingTap(Joint joint, IReadOnlyList<MEPCurve> curves)
+    {
+        if (joint.Ends.Count != 1 || joint.TapHost < 0 || joint.TapHost >= curves.Count) return null;
+        var end = joint.Ends[0];
+        var connector = FittingChain.EndConnector(curves[end.PipeIndex], end.EndIndex);
+        if (!connector.IsConnected) return null;
+        var hostId = curves[joint.TapHost].Id;
+        foreach (Connector other in connector.AllRefs)
+        {
+            if (!IsPhysical(other) || other.Owner is not FamilyInstance fitting) continue;
+            bool onHost = PhysicalConnectors(fitting).Any(c => c.IsConnected &&
+                c.AllRefs.Cast<Connector>().Any(r => r.ConnectorType == ConnectorType.Curve && r.Owner.Id == hostId));
+            if (onHost) return fitting;
+        }
+        return null;
+    }
+
+    // Two union ends joined straight to each other (no fitting between them).
+    private static bool FindDirect(Joint joint, IReadOnlyList<MEPCurve> curves)
+    {
+        if (joint.Kind != JointKind.Union || joint.Ends.Count != 2) return false;
+        var a = FittingChain.EndConnector(curves[joint.Ends[0].PipeIndex], joint.Ends[0].EndIndex);
+        var b = FittingChain.EndConnector(curves[joint.Ends[1].PipeIndex], joint.Ends[1].EndIndex);
+        return a.IsConnected && a.AllRefs.Cast<Connector>().Any(r => Key(r) == Key(b));
     }
 
     private static IEnumerable<Connector> PhysicalConnectors(FamilyInstance fitting) =>
@@ -104,8 +148,8 @@ public static class PipeJoiner
     /// every end of the joint are deleted, the routing preferences are checked
     /// (InvalidOperationException with the preflight message on failure) and a new fitting is made.
     /// </summary>
-    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<Pipe> pipes, FamilyInstance? previous,
-                                  ICollection<ElementId>? keep = null)
+    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, FamilyInstance? previous,
+                                  ICollection<ElementId>? keep = null, JoinOptions? options = null)
     {
         if (joint.Kind == JointKind.OpenEnd)
             return new JoinResult(null, $"OpenEnd @ {Point(joint.Point)} · pipe {joint.Ends[0].PipeIndex} · no fitting", false);
@@ -113,6 +157,12 @@ public static class PipeJoiner
         {
             ReleasePrevious(previous, keep);
             return new JoinResult(null, $"Unsupported @ {Point(joint.Point)} · {joint.Note}", false);
+        }
+
+        if (FindDirect(joint, pipes))
+        {
+            ReleasePrevious(previous, keep);
+            return new JoinResult(null, Detail(joint, 0) + " · direct · kept", true);
         }
 
         var existing = FindExisting(joint, pipes);
@@ -124,14 +174,49 @@ public static class PipeJoiner
 
         // Clear whatever is attached here (the old fitting with its reducers, a cap, a stale fitting).
         foreach (var end in joint.Ends)
-            FittingChain.DeleteAt(pipes[end.PipeIndex], end.EndIndex);
-
-        foreach (var type in joint.Ends.Select(e => pipes[e.PipeIndex].PipeType).GroupBy(t => t.Id).Select(g => g.First()))
         {
-            var message = RoutingPreflight.Check(type, joint.Kind);
-            if (message is not null) throw new InvalidOperationException(message);
+            FittingChain.DeleteAt(pipes[end.PipeIndex], end.EndIndex);
+            if (joint.Kind != JointKind.Tap) FittingChain.DisconnectDirect(pipes[end.PipeIndex], end.EndIndex);
         }
 
+        var types = joint.Ends.Select(e => MepSize.TypeOf(pipes[e.PipeIndex])).GroupBy(t => t.Id).Select(g => g.First()).ToList();
+        string suffix = "";
+        FamilyInstance? created;
+        switch (joint.Kind)
+        {
+            case JointKind.Lateral:
+                created = JoinLateral(doc, joint, pipes, types, options, out suffix);
+                break;
+            case JointKind.Wye:
+                created = PlaceManual(doc, joint, pipes, options?.Wye, new[] { Autodesk.Revit.DB.PartType.Wye }, false, "wye", out suffix);
+                break;
+            case JointKind.Tap:
+                created = JoinTap(doc, joint, pipes, types);
+                break;
+            case JointKind.Union:
+                created = JoinUnion(doc, joint, pipes, types);
+                if (created is null) return new JoinResult(null, Detail(joint, 0) + " · direct", false);
+                break;
+            default:
+                foreach (var type in types)
+                {
+                    var message = RoutingPreflight.Check(type, joint.Kind);
+                    if (message is not null) throw new InvalidOperationException(message);
+                }
+                created = CreateClassic(doc, joint, pipes);
+                break;
+        }
+
+        // A created fitting that the exact-chain check rejects (e.g. an unexpected spare connector) is
+        // still returned, but marked: the next solve will not recognise it and will recreate it.
+        var main = FindExisting(joint, pipes);
+        if (main is not null) return new JoinResult(main, Detail(joint, ReducerCount(joint, pipes)) + suffix, false);
+        return new JoinResult(created, Detail(joint, 0) + suffix + " · not verified", false);
+    }
+
+    // The API path used for elbow, tee, cross, transition and union: unchanged since the pipe-only version.
+    private static FamilyInstance CreateClassic(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes)
+    {
         // Pipes made or changed in this transaction have no usable connectors until regenerated.
         doc.Regenerate();
         var c = joint.Ends.Select(e => FittingChain.EndConnector(pipes[e.PipeIndex], e.EndIndex)).ToArray();
@@ -145,12 +230,173 @@ public static class PipeJoiner
             _ => throw new InvalidOperationException($"No fitting for joint kind {joint.Kind}."),
         };
         doc.Regenerate();
+        return created;
+    }
 
-        // A created fitting that the exact-chain check rejects (e.g. an unexpected spare connector) is
-        // still returned, but marked: the next solve will not recognise it and will recreate it.
-        var main = FindExisting(joint, pipes);
-        if (main is not null) return new JoinResult(main, Detail(joint, ReducerCount(joint, pipes)), false);
-        return new JoinResult(created, Detail(joint, 0) + " · not verified", false);
+    // Runs the classic creation in a SubTransaction so a failure leaves the document as it was.
+    private static FamilyInstance? TryClassic(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, out Exception? error,
+                                              Func<FamilyInstance, bool>? accept = null)
+    {
+        error = null;
+        var sub = new SubTransaction(doc);
+        sub.Start();
+        try
+        {
+            var created = CreateClassic(doc, joint, pipes);
+            if (accept is not null && !accept(created))
+            {
+                error = new InvalidOperationException("The fitting does not match the joint geometry.");
+                sub.RollBack();
+                return null;
+            }
+            sub.Commit();
+            return created;
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+            if (sub.GetStatus() == TransactionStatus.Started) sub.RollBack();
+            return null;
+        }
+        finally
+        {
+            sub.Dispose();
+        }
+    }
+
+    // Null means the two ends were joined straight (no fitting).
+    private static FamilyInstance? JoinUnion(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, List<MEPCurveType> types)
+    {
+        var message = types.Select(t => RoutingPreflight.Check(t, JointKind.Union)).FirstOrDefault(m => m is not null);
+        Exception? error = message is null ? null : new InvalidOperationException(message);
+        if (message is null)
+        {
+            var created = TryClassic(doc, joint, pipes, out error);
+            if (created is not null) return created;
+        }
+
+        // No union family, or Revit refused: equal ends can still be joined straight.
+        var a = pipes[joint.Ends[0].PipeIndex];
+        var b = pipes[joint.Ends[1].PipeIndex];
+        var (aw, ah) = MepSize.Of(a);
+        var (bw, bh) = MepSize.Of(b);
+        bool same = MepSize.Shape(a) == MepSize.Shape(b) && Math.Abs(aw - bw) <= 1e-9 && Math.Abs(ah - bh) <= 1e-9;
+        if (!same) throw error is InvalidOperationException ? error : new InvalidOperationException(error!.Message, error);
+
+        doc.Regenerate();
+        FittingChain.EndConnector(a, joint.Ends[0].EndIndex).ConnectTo(FittingChain.EndConnector(b, joint.Ends[1].EndIndex));
+        doc.Regenerate();
+        return null;
+    }
+
+    private static FamilyInstance JoinLateral(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, List<MEPCurveType> types,
+                                              JoinOptions? options, out string suffix)
+    {
+        suffix = "";
+        // A branch that is nearly perpendicular still goes through the Tee rule, as it always did.
+        if (types.All(t => RoutingPreflight.Check(t, JointKind.Tee) is null))
+        {
+            var created = TryClassic(doc, new Joint(JointKind.Tee, joint.Point, joint.Ends, joint.Note), pipes, out _,
+                f => TeeMatchesLateral(f, joint, pipes));
+            if (created is not null) return created;
+        }
+        return PlaceManual(doc, joint, pipes, options?.Lateral, new[] { Autodesk.Revit.DB.PartType.Tee, Autodesk.Revit.DB.PartType.LateralTee }, true, "lateral", out suffix);
+    }
+
+    // Tee tolerance (degrees): the 89.9 degree near-perpendicular branch must still pass; a real oblique branch
+    // that came out as 90 degree geometry must not.
+    private const double LateralAngleToleranceDeg = 0.5;
+
+    // Every physical connector is connected, and the branch leaves the nearer run connector at the joint's angle.
+    private static bool TeeMatchesLateral(FamilyInstance fitting, Joint joint, IReadOnlyList<MEPCurve> pipes)
+    {
+        var connectors = PhysicalConnectors(fitting).ToList();
+        if (connectors.Count != 3 || connectors.Any(c => !c.IsConnected)) return false;
+        // The run is the pair of connectors facing most nearly opposite ways; the third one is the branch
+        // (a reducer may sit between the branch connector and its pipe, so ownership cannot identify it).
+        var dirs = connectors.Select(c => c.CoordinateSystem.BasisZ).ToList();
+        (int I, int J) run = (0, 1);
+        double widest = -1;
+        for (int i = 0; i < 3; i++)
+            for (int j = i + 1; j < 3; j++)
+            {
+                double a2 = dirs[i].AngleTo(dirs[j]);
+                if (a2 > widest) { widest = a2; run = (i, j); }
+            }
+        int branch = 3 - run.I - run.J;
+        double actual = Math.Min(dirs[branch].AngleTo(dirs[run.I]), dirs[branch].AngleTo(dirs[run.J])) * 180 / Math.PI;
+        double expected = Math.Min(Angle(joint.Ends[2].Outward, joint.Ends[0].Outward), Angle(joint.Ends[2].Outward, joint.Ends[1].Outward));
+        return Math.Abs(actual - expected) <= LateralAngleToleranceDeg;
+    }
+
+    private static double Angle(Vec3 a, Vec3 b) =>
+        Math.Acos(Math.Clamp(a.Unit().Dot(b.Unit()), -1, 1)) * 180 / Math.PI;
+
+    private static FamilyInstance PlaceManual(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, FamilySymbol? chosen,
+                                              Autodesk.Revit.DB.PartType[] partTypes, bool needsAngle, string noun, out string suffix)
+    {
+        suffix = "";
+        var branch = pipes[joint.Ends[^1].PipeIndex];
+        bool duct = branch is Duct;
+        var shape = MepSize.Shape(branch);
+        var candidates = chosen is not null
+            ? new[] { chosen }
+            : FittingPicker.PickAll(doc, duct ? BuiltInCategory.OST_DuctFitting : BuiltInCategory.OST_PipeFitting,
+                                    partTypes, shape, 3, needsAngle);
+
+        doc.Regenerate();
+        var targets = joint.Ends.Select(e => new ManualTarget(pipes[e.PipeIndex], e.EndIndex)).ToList();
+        var point = new XYZ(joint.Point.X, joint.Point.Y, joint.Point.Z);
+        InvalidOperationException? lastError = null;
+        foreach (var symbol in candidates)
+        {
+            try
+            {
+                var fitting = ManualFitting.Place(doc, symbol, point, targets, out var warning);
+                if (warning is not null) suffix = " · " + warning;
+                doc.Regenerate();
+                return fitting;
+            }
+            catch (InvalidOperationException ex) when (chosen is null)
+            {
+                lastError = ex; // this family does not fit the geometry (it was rolled back); try the next
+            }
+        }
+        if (lastError is not null) throw lastError;
+        throw new InvalidOperationException(
+            $"No loaded {(duct ? "duct" : "pipe")} fitting family for a {shape} {noun}. " +
+            $"Load one or connect '{(noun == "wye" ? "Wye" : "Lateral")} Fitting'." +
+            (duct && shape == ConnectorProfileType.Rectangular ? " For rectangular branches use 'Taps'." : ""));
+    }
+
+    private static FamilyInstance JoinTap(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, List<MEPCurveType> types)
+    {
+        foreach (var type in types)
+        {
+            var message = RoutingPreflight.Check(type, JointKind.Tap);
+            if (message is not null) throw new InvalidOperationException(message);
+        }
+        doc.Regenerate();
+        var end = joint.Ends[0];
+        var branch = FittingChain.EndConnector(pipes[end.PipeIndex], end.EndIndex);
+        var sub = new SubTransaction(doc);
+        sub.Start();
+        try
+        {
+            var tap = doc.Create.NewTakeoffFitting(branch, pipes[joint.TapHost]);
+            sub.Commit();
+            doc.Regenerate();
+            return tap;
+        }
+        catch
+        {
+            if (sub.GetStatus() == TransactionStatus.Started) sub.RollBack();
+            throw;
+        }
+        finally
+        {
+            sub.Dispose();
+        }
     }
 
     /// <summary>
@@ -174,7 +420,7 @@ public static class PipeJoiner
     /// Returns the number of pipes restored. Reads connectors, so regenerate first when pipes changed in
     /// this transaction; call doc.Regenerate() before reading connectors afterwards.
     /// </summary>
-    public static int RestoreTrimmedFreeEnds(IReadOnlyList<Pipe> pipes, double vertexTolerance)
+    public static int RestoreTrimmedFreeEnds(IReadOnlyList<MEPCurve> pipes, double vertexTolerance)
     {
         int restored = 0;
         foreach (var pipe in pipes)
@@ -196,7 +442,7 @@ public static class PipeJoiner
     }
 
     // Null unless all ends reach one identical chain that connects exactly these ends and nothing else.
-    private static IReadOnlyList<FamilyInstance>? ExactChain(Joint joint, IReadOnlyList<Pipe> pipes)
+    private static IReadOnlyList<FamilyInstance>? ExactChain(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
         if (joint.Kind is JointKind.OpenEnd or JointKind.Unsupported) return null;
 
@@ -237,7 +483,7 @@ public static class PipeJoiner
         return reached.Count == allowed.Count ? chain : null;
     }
 
-    private static int ReducerCount(Joint joint, IReadOnlyList<Pipe> pipes)
+    private static int ReducerCount(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
         var chain = ExactChain(joint, pipes);
         return chain is null ? 0 : chain.Count - 1;
@@ -256,7 +502,7 @@ public static class PipeJoiner
     private static string Mm(double feet) =>
         Math.Round(feet * MmPerFoot, 1).ToString("0.#", CultureInfo.InvariantCulture);
 
-    private static (XYZ Start, XYZ End) SourceOrCurve(Pipe pipe)
+    private static (XYZ Start, XYZ End) SourceOrCurve(MEPCurve pipe)
     {
         if (PipeSource.TryRead(pipe, out var start, out var end)) return (start, end);
         var curve = ((LocationCurve)pipe.Location).Curve;
@@ -269,16 +515,18 @@ public static class PipeJoiner
 
     private static bool IsPhysical(Connector c) => (c.ConnectorType & ConnectorType.Physical) != 0;
 
-    private static PartType PartTypeOf(JointKind kind) => kind switch
+    private static PartType[] PartTypesOf(JointKind kind) => kind switch
     {
-        JointKind.Elbow => Autodesk.Revit.DB.PartType.Elbow,
-        JointKind.Tee => Autodesk.Revit.DB.PartType.Tee,
-        JointKind.Cross => Autodesk.Revit.DB.PartType.Cross,
-        JointKind.Transition => Autodesk.Revit.DB.PartType.Transition,
-        JointKind.Union => Autodesk.Revit.DB.PartType.Union,
-        _ => Autodesk.Revit.DB.PartType.Undefined,
+        JointKind.Elbow => new[] { Autodesk.Revit.DB.PartType.Elbow },
+        JointKind.Tee => new[] { Autodesk.Revit.DB.PartType.Tee },
+        JointKind.Lateral => new[] { Autodesk.Revit.DB.PartType.Tee, Autodesk.Revit.DB.PartType.LateralTee },
+        JointKind.Wye => new[] { Autodesk.Revit.DB.PartType.Wye },
+        JointKind.Cross => new[] { Autodesk.Revit.DB.PartType.Cross },
+        JointKind.Transition => new[] { Autodesk.Revit.DB.PartType.Transition },
+        JointKind.Union => new[] { Autodesk.Revit.DB.PartType.Union },
+        _ => new[] { Autodesk.Revit.DB.PartType.Undefined },
     };
 
-    private static PartType PartType(FamilyInstance f) =>
+    private static PartType PartTypeOfFitting(FamilyInstance f) =>
         (f.MEPModel as MechanicalFitting)?.PartType ?? Autodesk.Revit.DB.PartType.Undefined;
 }

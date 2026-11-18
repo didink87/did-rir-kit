@@ -17,7 +17,7 @@ public static class PipeSource
     private const string EndField = "End";
 
     /// <summary>Writes (or overwrites) the source points. Requires an open transaction.</summary>
-    public static void Write(Pipe pipe, XYZ start, XYZ end)
+    public static void Write(MEPCurve pipe, XYZ start, XYZ end)
     {
         var entity = new Entity(GetOrCreateSchema());
         entity.Set(StartField, start, UnitTypeId.Feet);
@@ -26,7 +26,7 @@ public static class PipeSource
     }
 
     /// <summary>Reads the source points; false when the pipe has none.</summary>
-    public static bool TryRead(Pipe pipe, out XYZ start, out XYZ end)
+    public static bool TryRead(MEPCurve pipe, out XYZ start, out XYZ end)
     {
         start = XYZ.Zero;
         end = XYZ.Zero;
