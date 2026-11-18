@@ -104,7 +104,9 @@ public static class ManualFitting
         if (connectorCount != targets.Count)
             throw Fail(family, $"has {connectorCount} connector(s) but the joint has {targets.Count} end(s)");
 
-        var ends = targets.Select(t => TargetEnd.Of(t)).ToList();
+        List<TargetEnd> ends;
+        try { ends = targets.Select(t => TargetEnd.Of(t)).ToList(); }
+        catch (InvalidOperationException ex) { throw Fail(family, ex.Message.TrimEnd('.')); }
         var want = ends.Select(e => e.Want).ToList();
 
         // 2. Probe size and angle parameters.

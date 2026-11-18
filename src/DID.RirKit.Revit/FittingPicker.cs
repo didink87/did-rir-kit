@@ -39,8 +39,10 @@ public static class FittingPicker
             var key = new Key(symbol.Id.Value, shape, connectorCount, needsAngleParameter);
             if (!cache.TryGetValue(key, out bool ok))
             {
-                ok = Qualifies(doc, symbol, shape, connectorCount, needsAngleParameter);
-                cache[key] = ok;
+                ok = Qualifies(doc, symbol, shape, connectorCount, needsAngleParameter, out bool definitive);
+                // A failure caused by an exception may be transient (document state), so only a clean
+                // answer is cached; otherwise a later call retries instead of excluding the symbol for good.
+                if (definitive) cache[key] = ok;
             }
             if (ok) return symbol;
         }
@@ -68,8 +70,9 @@ public static class FittingPicker
         return p is null ? PartType.Undefined : (PartType)p.AsInteger();
     }
 
-    private static bool Qualifies(Document doc, FamilySymbol symbol, ConnectorProfileType shape, int connectorCount, bool needsAngle)
+    private static bool Qualifies(Document doc, FamilySymbol symbol, ConnectorProfileType shape, int connectorCount, bool needsAngle, out bool definitive)
     {
+        definitive = true;
         var sub = new SubTransaction(doc);
         sub.Start();
         try
@@ -94,6 +97,7 @@ public static class FittingPicker
         }
         catch
         {
+            definitive = false;
             return false;
         }
         finally
