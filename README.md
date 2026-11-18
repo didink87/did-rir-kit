@@ -1,17 +1,19 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds six components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eight components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
 | Add Floor (Sloped) | RI Tools / Arsitektur | Sloped Revit floor from a boundary, with an optional slope arrow and slope angle |
 | DID Sloped Railing RIR (`S-Rail`) | DID / Arsitektur | Railing that follows a 3D curve, hosted on a thin shaped floor strip |
-| Split Pipe Curves | RI Tools / MEP | Breaks polylines into segments and splits them where other curves end on them |
+| Split Pipe Curves | RI Tools / MEP | Breaks polylines into segments and, optionally, splits them where other curves end on them |
 | Add Pipe | RI Tools / MEP | One Revit pipe per straight curve |
-| Add Pipe Connection | RI Tools / MEP | Elbow, tee, cross, transition or union wherever pipes meet |
-| Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe end |
+| Add Pipe Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever pipes meet |
+| Add Duct | RI Tools / MEP | One Revit duct (rectangular, round or oval) per straight curve |
+| Add Duct Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever ducts meet |
+| Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe or duct end |
 
-The pipe components turn curves drawn in Rhino into a connected Revit pipe network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
+The pipe and duct components turn curves drawn in Rhino into a connected Revit pipe or duct network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
 
 Panel names `Arsitektur` and `MEP` are the literal names shown in Grasshopper.
 
@@ -93,12 +95,13 @@ Revit refuses a railing whose path is not horizontal, so the component builds a 
 | Input | Description |
 | --- | --- |
 | Curves | Straight curves, polylines or polycurves made of straight segments |
+| Split At Touch | True (default) also splits every segment where another curve's end touches it. False only breaks polylines and polycurves into segments. A definition saved before this input existed loads with the default |
 
 | Output | Description |
 | --- | --- |
 | Curves | Pieces of each input curve. One branch `{iteration; index}` per input curve, in input order |
 
-Polylines are split per segment, and every segment is split where the end of another curve touches it. A mere crossing (no end touching) is **not** split. Curved input is skipped with a warning. The message shows `N curves → M segments`.
+Polylines are split per segment, and (with `Split At Touch` true) every segment is split where the end of another curve touches it. Use `false` for ducts that should get a tap on an unsplit main (see Add Duct Connection). With `false` a polyline segment shorter than Revit's short-curve tolerance is kept (with `true` it is dropped); Add Duct then rejects it. A mere crossing (no end touching) is **not** split. Curved input is skipped with a warning. The message shows `N curves → M segments`.
 
 ### Add Pipe (`Pipe`)
 
@@ -123,6 +126,9 @@ The pipe stores its source curve in Revit (Extensible Storage). If the source, p
 | --- | --- |
 | Document (hidden) | Document the pipes belong to. Empty uses the active Revit document |
 | Pipes | Pipes to connect. **All branches form one network**, so no Flatten is needed after *Add Pipe* |
+| Taps (hidden) | True lets a pipe that ends on the side of another pipe join it with a tap. Default false |
+| Lateral Fitting (hidden) | Fitting family for lateral joints. Empty picks one automatically |
+| Wye Fitting (hidden) | Fitting family for wye joints. Empty picks one automatically |
 
 | Output | Description |
 | --- | --- |
@@ -135,23 +141,78 @@ The pipe stores its source curve in Revit (Extensible Storage). If the source, p
 | 2 | collinear, same diameter | Union |
 | 2 | collinear, different diameter | Transition |
 | 2 | at an angle | Elbow |
-| 3 | two collinear plus one branch | Tee |
+| 3 | two collinear plus one branch at 90 degrees | Tee |
+| 3 | two collinear plus one branch at another angle | Lateral |
+| 3 | no collinear pair, coplanar | Wye |
+| 3 | branch ends on the side of an unsplit pipe, `Taps` true | Tap |
 | 4 | two collinear pairs | Cross |
 | other | | Unsupported (explained in Details) |
 
-Ends of different piping systems that coincide are not joined. The message summarizes the joints, for example `Elbow 2, Tee 2, Cross 1`. A joint that already has the right fitting is kept (`· kept` in Details). Reducers that Revit adds for different diameters are separate fittings and are not in `Connections`.
+How each kind is formed is in the table under *Add Duct Connection*. Ends of different piping systems that coincide are not joined. The message summarizes the joints, for example `Elbow 2, Tee 2, Cross 1`. A joint that already has the right fitting is kept (`· kept` in Details). Reducers that Revit adds for different diameters are separate fittings and are not in `Connections`.
+
+### Add Duct (`Duct`)
+
+| Input | Description |
+| --- | --- |
+| Document (hidden) | Document to add the duct to. Empty uses the active Revit document |
+| Curve | Straight line the duct follows. Use *Split Pipe Curves* to break polylines into segments |
+| System Type | Duct system type. Empty uses the first one by name (with a Remark) |
+| Duct Type | Duct type. Empty uses the document's default duct type. **Check that type has routing rules**: the default of a project can be an Oval type without any |
+| Diameter | Duct diameter in Rhino model units, for a Round duct type. Empty leaves it unchanged (new ducts get the type's default) |
+| Width | Width in Rhino model units, for a Rectangular or Oval duct type |
+| Height | Height in Rhino model units, for a Rectangular or Oval duct type |
+| Level (hidden) | Reference level. Empty uses the highest level at or below the lowest point of the curve |
+
+| Output | Description |
+| --- | --- |
+| Duct | Duct element |
+
+Behaves like *Add Pipe*: the source curve is stored in Revit, unchanged input leaves the duct and its fittings alone, the message shows the duct count (`23 ducts`). Sloped ducts keep their Z. A Round type ignores Width/Height and a Rectangular type ignores Diameter, each with a Remark. The duct size table of Revit is imperial, so a metric size such as 600 mm gives the Warning `... is not in the duct size table ... Nearest size: ...`; the duct is still made with the exact size.
+
+### Add Duct Connection (`DuctConn`)
+
+| Input | Description |
+| --- | --- |
+| Document (hidden) | Document the ducts belong to. Empty uses the active Revit document |
+| Ducts | Ducts to connect. All branches form one network |
+| Taps (hidden) | True lets a duct that ends on the side of another duct join it with a tap (takeoff). Default false |
+| Lateral Fitting (hidden) | Fitting family for lateral joints. Empty picks one automatically |
+| Wye Fitting (hidden) | Fitting family for wye joints. Empty picks one automatically |
+
+| Output | Description |
+| --- | --- |
+| Connections | Main fitting of each joint. Null at open ends and where no fitting could be made |
+| Details | One line per joint, aligned with Connections |
+
+Add Pipe Connection has the same `Taps`, `Lateral Fitting` and `Wye Fitting` inputs. The message summarizes the joints, for example `Elbow 3, Tee 1, Lateral 1, Wye 1, Tap 2, Cross 1, Transition 2, Union 1`.
+
+**Joint kinds and how each one is formed**
+
+| Joint | Shape | How it is formed |
+| --- | --- | --- |
+| Elbow | two ends at an angle | Revit API (`NewElbowFitting`), family from the Elbow rule |
+| Tee | 3 ends, two collinear plus a 90 degree branch | Revit API (`NewTeeFitting`, only makes 90 degree tees), family from the Junction rule |
+| Lateral | 3 ends, collinear pair plus a branch at another angle | Tee path first (kept only if the branch angle matches), otherwise the family is placed manually |
+| Wye | 3 ends, coplanar, no 90 degree branch | Family placed manually (a Wye family cannot be a routing rule) |
+| Tap | branch ends on the body of an unsplit main, `Taps` true | Revit API (`NewTakeoffFitting`), family from the Junction rule; the branch is trimmed, the main is not split |
+| Cross | 4 ends, two collinear pairs | Revit API (`NewCrossFitting`) |
+| Transition | two collinear ends of different size or shape | Revit API (`NewTransitionFitting`) |
+| Union | two collinear ends, same size | Revit API (`NewUnionFitting`); if the type has no Union rule, the two ends are connected directly (`· direct`, no fitting) |
+| Cap | open end | Pipes: `PlaceCapOnOpenEnds`. Ducts: family of the Caps rule placed manually |
+
+"Placed manually" means the kit places the family itself: it probes the family's size and angle parameters, rotates the instance onto the joint, moves the curve ends to the connectors and connects them, all inside a sub-transaction that is rolled back on failure (see `docs/PRINSIP-RIR.md`, Manual fitting placement).
 
 ### Add Cap Open Ends (`PipeCap`)
 
 | Input | Description |
 | --- | --- |
-| Pipes | Pipe to cap (item access, so wire one pipe per iteration) |
+| Pipes | Pipe or duct to cap (item access, so wire one per iteration) |
 
 | Output | Description |
 | --- | --- |
 | Caps | Caps added at the open ends |
 
-Ends connected to another element are left alone. The cap family comes from the pipe type's *Caps* routing rule.
+Ends connected to another element are left alone. The cap family comes from the *Caps* routing rule of the pipe or duct type. A rectangular duct cap family that cannot take the duct's size is placed with the Warning `Cap · size not matched`.
 
 ## Workflow: from Rhino curves with User Text (as in the video)
 
@@ -163,7 +224,15 @@ Ends connected to another element are left alone. The cap family comes from the 
 6. *Add Pipe Connection*: Pipes from step 5. Result: fittings, plus the message `Elbow n, Tee n, ...`.
 7. Optionally *Add Cap Open Ends* on the same pipes. Grasshopper solves components that hang off the same output in canvas order, so place *Add Cap Open Ends* after *Add Pipe Connection* on the canvas (or recompute once); otherwise the caps can be one solve behind the fittings.
 
-`samples/make-sample-network.py` builds a ready test network (see `samples/README.md`).
+## Workflow: ducts
+
+`Split Pipe Curves` (`Split At Touch` false) → `Add Duct` (System Type, Duct Type, Width/Height or Diameter) → `Add Duct Connection` (`Taps` true to join side branches with taps) → optionally `Add Cap Open Ends`.
+
+- Turn `Split At Touch` **off** for ducts: a branch that ends on the side of a main then stays an unsplit main and `Taps` makes a tap. With it on, the main is split and the joint becomes a tee, lateral or wye instead.
+- Rectangular and round ducts can go through separate *Add Duct* components into one *Add Duct Connection* (two branches of the tree; shape changes give transitions).
+- Round and rectangular ducts need a duct type whose routing rules have Elbow, Junction, Cross, Transition and Cap (Union is optional). The Junction rule of the default types is a tap family, so for real tees use a type whose Junction rule is a tee (for example duplicate `Default` Round and use `Round Tee`).
+
+`samples/make-sample-network.py` builds a ready test pipe network and `samples/README.md` lists a duct network with every joint kind.
 
 ## Component messages
 
@@ -196,7 +265,15 @@ Ends connected to another element are left alone. The cap family comes from the 
 
 - **Routing Preferences.** Each Revit pipe type needs rules for Elbow, Junction, Cross, Transition and Cap. The RUCIKA pipe types in some projects have a single Junction rule and no Cross rule (PPR, AW), and U-PVC D uses a 45 degree Y-branch as junction, so a 90 degree tee fails. Add fallback rules (for example the generic `M_Tee` and a generic cross) to those pipe types.
 - Vendor fittings may carry a **spare third connector** (RUCIKA `ELBOW AW`). Only true spare connectors (same origin and direction as a connected one) are ignored; other free connectors make the kit rebuild that fitting.
-- Pipes are straight lines only. No duct, conduit, cable tray, flex pipe, no pipe slope for drainage.
+- Pipes and ducts are straight lines only. No conduit, cable tray, flex pipe or flex duct, no pipe slope for drainage.
+- **Rectangular laterals and wyes need a loaded family.** Revit's library has no rectangular-to-rectangular tee, lateral or wye (rectangular junctions are takeoffs). Without one the Details line says `failed: No loaded duct fitting family for a Rectangular lateral. Load one or connect 'Lateral Fitting'. For rectangular branches use 'Taps'.` and the other joints are still made.
+- **Taps depend on the family.** Pipe taps exist only as `Branch Connection - Threaded|Welded - Generic` and only at 90 degrees; the pipe type's Junction rule must be one of those families. Ducts: the default takeoffs work at 90 degrees (rectangular ones also at 45).
+- **Manual fittings (laterals, wyes, caps) are rotated by the kit.** Only round wye/lateral and pipe wye/lateral geometries are proven; a family with a single size parameter (pipe wye, lateral) cannot size a smaller branch, and the Details line says `· size not matched`.
+- **Imperial size table.** Metric duct sizes always show a `Nearest size` Warning; the duct is made with the exact size.
+- **Default duct type.** If the project's default duct type is Oval (no routing rules), an empty `Duct Type` gives ducts that cannot get fittings. Set `Duct Type`.
+- **Transient `Unsupported` after equalizing sizes.** The very first solve after the sizes of two originally created, joined rectangular ducts are first made equal can show `Unsupported ... mixed piping systems` once; the next solve heals it (root cause not isolated). Recompute once.
+- A rectangular union does not exist as a family: two collinear rectangular ducts of the same size are connected directly (`· direct`).
+- Opening a file that has a missing link raises a modal "Unresolved References" dialog that blocks Revit (and the Revit MCP) until it is dismissed.
 - Add Floor (Sloped): no `SlabShapeEditor` shape points, no "Slope %" input. Boundaries that change topology between solves create a new floor.
 - Add Cap Open Ends takes one pipe per iteration and tracks two cap positions per pipe.
 - Add Pipe Connection keeps only fittings it created itself. On the first solve over pipes that already have fittings (made in Revit or by another component), those fittings are deleted and recreated from the pipe type's Routing Preferences families.
@@ -206,7 +283,7 @@ Ends connected to another element are left alone. The cap family comes from the 
 
 ## Tests
 
-- **Core unit tests** (no Rhino or Revit needed, 68 tests):
+- **Core unit tests** (no Rhino or Revit needed, 80 tests):
 
   ```powershell
   dotnet test tests/DID.RirKit.Core.Tests
@@ -219,17 +296,17 @@ Ends connected to another element are left alone. The cap family comes from the 
   ```
 
   Paste the printed snippet into `mcp__revit__send_code_to_revit`. Details in `tests/live/README.md`.
-- **Grasshopper end-to-end**: procedure and results in `tests/live/gh-e2e.md`.
+- **Grasshopper end-to-end**: procedure and results in `tests/live/gh-e2e.md` (pipes) and `tests/live/gh-e2e-duct.md` (ducts, all joint kinds, pipe regression). Duct spike findings: `tests/live/duct-spike.md`.
 
 ## Repository layout
 
 ```
 src/DID.RirKit.Core    pure logic (slope math, segment splitter, joint classifier), no Rhino/Revit
-src/DID.RirKit.Revit   Revit operations (floor, pipe, fittings, caps, railing)
+src/DID.RirKit.Revit   Revit operations (floor, pipe, duct, fittings, manual fitting placement, caps, railing)
 src/DID.RirKit.GH      the Grasshopper components (.gha)
 tests/                 Core xUnit tests, live Revit tests
 docs/PRINSIP-RIR.md    how Revit, Rhino and RIR behave, with evidence and findings
-samples/               sample pipe network script
+samples/               sample pipe network script, duct network description
 ```
 
 ## Licence
