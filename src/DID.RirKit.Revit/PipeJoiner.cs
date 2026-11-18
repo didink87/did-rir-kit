@@ -26,7 +26,7 @@ public static class PipeJoiner
     /// line (PipeSource, untrimmed) when present, otherwise from the LocationCurve. SystemKey is the
     /// pipe's piping system type id. Coordinates are feet, copied into Vec3 as they are.
     /// </summary>
-    public static IReadOnlyList<PipeEnd> CollectEnds(IReadOnlyList<Pipe> pipes)
+    public static IReadOnlyList<PipeEnd> CollectEnds(IReadOnlyList<MEPCurve> pipes)
     {
         var ends = new List<PipeEnd>(pipes.Count * 2);
         for (int i = 0; i < pipes.Count; i++)
@@ -35,10 +35,10 @@ public static class PipeJoiner
             var (start, end) = SourceOrCurve(pipe);
             var s = ToVec(start);
             var e = ToVec(end);
-            double diameter = pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble();
-            long system = pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId()?.Value ?? -1;
-            ends.Add(new PipeEnd(i, 0, s, (s - e).Unit(), diameter, system));
-            ends.Add(new PipeEnd(i, 1, e, (e - s).Unit(), diameter, system));
+            var (diameter, height) = MepSize.Of(pipe);
+            long system = MepSize.SystemKey(pipe);
+            ends.Add(new PipeEnd(i, 0, s, (s - e).Unit(), diameter, system, height));
+            ends.Add(new PipeEnd(i, 1, e, (e - s).Unit(), diameter, system, height));
         }
         return ends;
     }
@@ -56,7 +56,7 @@ public static class PipeJoiner
     /// then one that is not a straight two-way adapter (a reducer), then the lowest ElementId. The same
     /// chain therefore always yields the same element.
     /// </summary>
-    public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<Pipe> pipes)
+    public static FamilyInstance? FindExisting(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
         var chain = ExactChain(joint, pipes);
         if (chain is null) return null;
@@ -104,7 +104,7 @@ public static class PipeJoiner
     /// every end of the joint are deleted, the routing preferences are checked
     /// (InvalidOperationException with the preflight message on failure) and a new fitting is made.
     /// </summary>
-    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<Pipe> pipes, FamilyInstance? previous,
+    public static JoinResult Join(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, FamilyInstance? previous,
                                   ICollection<ElementId>? keep = null)
     {
         if (joint.Kind == JointKind.OpenEnd)
@@ -126,7 +126,7 @@ public static class PipeJoiner
         foreach (var end in joint.Ends)
             FittingChain.DeleteAt(pipes[end.PipeIndex], end.EndIndex);
 
-        foreach (var type in joint.Ends.Select(e => pipes[e.PipeIndex].PipeType).GroupBy(t => t.Id).Select(g => g.First()))
+        foreach (var type in joint.Ends.Select(e => MepSize.TypeOf(pipes[e.PipeIndex])).GroupBy(t => t.Id).Select(g => g.First()))
         {
             var message = RoutingPreflight.Check(type, joint.Kind);
             if (message is not null) throw new InvalidOperationException(message);
@@ -174,7 +174,7 @@ public static class PipeJoiner
     /// Returns the number of pipes restored. Reads connectors, so regenerate first when pipes changed in
     /// this transaction; call doc.Regenerate() before reading connectors afterwards.
     /// </summary>
-    public static int RestoreTrimmedFreeEnds(IReadOnlyList<Pipe> pipes, double vertexTolerance)
+    public static int RestoreTrimmedFreeEnds(IReadOnlyList<MEPCurve> pipes, double vertexTolerance)
     {
         int restored = 0;
         foreach (var pipe in pipes)
@@ -196,7 +196,7 @@ public static class PipeJoiner
     }
 
     // Null unless all ends reach one identical chain that connects exactly these ends and nothing else.
-    private static IReadOnlyList<FamilyInstance>? ExactChain(Joint joint, IReadOnlyList<Pipe> pipes)
+    private static IReadOnlyList<FamilyInstance>? ExactChain(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
         if (joint.Kind is JointKind.OpenEnd or JointKind.Unsupported) return null;
 
@@ -237,7 +237,7 @@ public static class PipeJoiner
         return reached.Count == allowed.Count ? chain : null;
     }
 
-    private static int ReducerCount(Joint joint, IReadOnlyList<Pipe> pipes)
+    private static int ReducerCount(Joint joint, IReadOnlyList<MEPCurve> pipes)
     {
         var chain = ExactChain(joint, pipes);
         return chain is null ? 0 : chain.Count - 1;
@@ -256,7 +256,7 @@ public static class PipeJoiner
     private static string Mm(double feet) =>
         Math.Round(feet * MmPerFoot, 1).ToString("0.#", CultureInfo.InvariantCulture);
 
-    private static (XYZ Start, XYZ End) SourceOrCurve(Pipe pipe)
+    private static (XYZ Start, XYZ End) SourceOrCurve(MEPCurve pipe)
     {
         if (PipeSource.TryRead(pipe, out var start, out var end)) return (start, end);
         var curve = ((LocationCurve)pipe.Location).Curve;

@@ -1,4 +1,5 @@
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Plumbing;
 using DID.RirKit.Core;
 
@@ -15,7 +16,7 @@ public static class RoutingPreflight
     /// Transition→Transitions, Union→Unions. The message names the group as the Routing Preferences
     /// dialog does (Elbow, Junction, Cross, Transition, Union).
     /// </summary>
-    public static string? Check(PipeType type, JointKind kind)
+    public static string? Check(MEPCurveType type, JointKind kind)
     {
         RoutingPreferenceRuleGroupType group;
         string groupName;
@@ -29,12 +30,13 @@ public static class RoutingPreflight
             default: return null;
         }
 
+        var label = type is DuctType ? "Duct" : "Pipe";
         var manager = type.RoutingPreferenceManager;
         if (!HasFittingRule(type.Document, manager, group))
-            return $"Pipe type '{type.Name}' has no {groupName} rule in its Routing Preferences.";
+            return $"{label} type '{type.Name}' has no {groupName} rule in its Routing Preferences.";
 
         if (kind == JointKind.Tee && manager.PreferredJunctionType != PreferredJunctionType.Tee)
-            return $"Pipe type '{type.Name}' prefers {manager.PreferredJunctionType} junctions; " +
+            return $"{label} type '{type.Name}' prefers {manager.PreferredJunctionType} junctions; " +
                    "a Tee needs Preferred Junction Type 'Tee' in its Routing Preferences.";
 
         return null;
