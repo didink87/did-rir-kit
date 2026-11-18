@@ -56,7 +56,13 @@ public static class PipeCaps
         FamilySymbol? cap = null;
         for (int end = 0; end < 2; end++)
         {
-            if (FittingChain.EndConnector(duct, end).IsConnected) continue;
+            if (FittingChain.EndConnector(duct, end).IsConnected)
+            {
+                // A cap kept from an earlier solve: report a size mismatch again, as on placement.
+                var kept = CapAt(duct, end);
+                if (kept is not null && !CapSizeMatches(kept, duct)) warnings.Add("size not matched");
+                continue;
+            }
             var type = (DuctType)MepSize.TypeOf(duct);
             cap ??= FittingPicker.CapFor(type)
                 ?? throw new System.InvalidOperationException($"Duct type '{type.Name}' has no Cap rule in its Routing Preferences.");
@@ -64,6 +70,22 @@ public static class PipeCaps
             if (warning is not null) warnings.Add(warning);
             doc.Regenerate();
         }
+    }
+
+    // The cap's connector on the duct against the duct's own size (feet; 0.01 mm tolerance like the tests).
+    private static bool CapSizeMatches(FamilyInstance cap, Duct duct)
+    {
+        const double tolerance = 0.01 / 304.8;
+        var (width, height) = MepSize.Of(duct);
+        foreach (Connector c in cap.MEPModel.ConnectorManager.Connectors)
+            foreach (Connector other in c.AllRefs)
+            {
+                if (other.Owner.Id != duct.Id) continue;
+                return MepSize.Shape(duct) == ConnectorProfileType.Round
+                    ? System.Math.Abs(c.Radius * 2 - width) <= tolerance
+                    : System.Math.Abs(c.Width - width) <= tolerance && System.Math.Abs(c.Height - height) <= tolerance;
+            }
+        return true; // not attached to this duct: nothing to compare
     }
 
     // The single cap that is the whole fitting chain on this end, or null.

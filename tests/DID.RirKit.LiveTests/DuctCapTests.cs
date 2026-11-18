@@ -36,13 +36,11 @@ public static class DuctCapTests
                     AssertNear(400, c.Radius * 2 * MmPerFoot, 0.01, "round cap diameter (mm)");
                 else
                 {
-                {
                     // The type's Caps-rule family may have fixed sizes; then the cap is placed anyway and the
                     // caller gets the "size not matched" warning instead of a silent mismatch.
                     bool sized = Math.Abs(c.Width * MmPerFoot - 600) <= 0.01 && Math.Abs(c.Height * MmPerFoot - 300) <= 0.01;
                     AssertTrue(sized || warnings.Any(w => w.Contains("size not matched")),
                         $"rect cap is {c.Width * MmPerFoot:0.##} x {c.Height * MmPerFoot:0.##} mm without a size warning (warnings: [{string.Join("; ", warnings)}])");
-                }
                 }
             }
         }
@@ -62,6 +60,33 @@ public static class DuctCapTests
         AssertTrue(second[0]?.Id == first[0]?.Id && second[1]?.Id == first[1]?.Id,
             $"cap ids changed: [{first[0]?.Id}, {first[1]?.Id}] -> [{second[0]?.Id}, {second[1]?.Id}]");
         AssertTrue(FittingCount(doc) == count, $"fitting count changed: {count} -> {FittingCount(doc)}");
+    }
+
+    [LiveTest]
+    public static void Cap_Duct_Recompute_KeepsSizeWarning(Document doc)
+    {
+        var duct = MakeDuct(doc, DuctTypeOf(doc, ConnectorProfileType.Rectangular), 600, 300, Mm(0, 0, Z), Mm(3000, 0, Z));
+        doc.Regenerate();
+        var first = PipeCaps.CapOpenEnds(doc, duct, null, out var firstWarnings);
+        var second = PipeCaps.CapOpenEnds(doc, duct, first, out var secondWarnings);
+
+        AssertTrue(first[0] is not null && first[1] is not null, "first call should cap both ends");
+        AssertTrue(second[0]?.Id == first[0]?.Id && second[1]?.Id == first[1]?.Id, "cap ids should stay the same");
+        for (int e = 0; e < 2; e++)
+        {
+            var c = ConnectorOn(first[e]!, duct);
+            bool sized = Math.Abs(c.Width * MmPerFoot - 600) <= 0.01 && Math.Abs(c.Height * MmPerFoot - 300) <= 0.01;
+            AssertTrue(secondWarnings.Count(w => w == "size not matched") >= (sized ? 0 : 1),
+                $"end {e}: cap {c.Width * MmPerFoot:0.##} x {c.Height * MmPerFoot:0.##} mm, recompute warnings [{string.Join("; ", secondWarnings)}]");
+        }
+        bool anyMismatch = Enumerable.Range(0, 2).Any(e =>
+        {
+            var c = ConnectorOn(first[e]!, duct);
+            return Math.Abs(c.Width * MmPerFoot - 600) > 0.01 || Math.Abs(c.Height * MmPerFoot - 300) > 0.01;
+        });
+        AssertTrue(anyMismatch == secondWarnings.Contains("size not matched"),
+            $"warning present must equal a measured mismatch (mismatch {anyMismatch}, warnings [{string.Join("; ", secondWarnings)}])");
+        AssertTrue(anyMismatch == firstWarnings.Contains("size not matched"), "first-call warning must agree with the measured size");
     }
 
     [LiveTest]
