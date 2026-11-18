@@ -301,6 +301,95 @@ public static class AllJointsTests
         AssertBranchAngle(results.Single(r => r.Fitting is not null).Fitting!, curves[2], 60);
     }
 
+    // ---- direct unions after a size change (Task 9 F1 / N1) ----
+
+    private static DuctSpec RectSpec(Document doc, XYZ a, XYZ b, double wMm, double hMm) =>
+        new(DuctSystemNamed(doc, "Supply Air").Id, DuctTypeOf(doc, ConnectorProfileType.Rectangular).Id,
+            AnyLevel(doc).Id, a, b, null, wMm / MmPerFoot, hMm / MmPerFoot);
+
+    private static List<DuctSpec> ConvergeSpecs(Document doc, double r1Mm, double r2Mm, double r2Y = 0) => new()
+    {
+        RectSpec(doc, Mm(0, -3000, Z), Mm(0, 0, Z), 600, 300),                 // elbow arm
+        RectSpec(doc, Mm(0, 0, Z), Mm(3000, 0, Z), r1Mm, 300),                 // R1
+        RectSpec(doc, Mm(3000, r2Y, Z), Mm(6000, r2Y, Z), r2Mm, 300),          // R2
+        RectSpec(doc, Mm(6000, r2Y, Z), Mm(6000, r2Y + 3000, Z), 400, 300),    // elbow arm
+    };
+
+    // One component solve: update every duct to its spec, then Restore, Regenerate, Classify, Join.
+    private static (IReadOnlyList<Joint> Joints, List<JoinResult> Results) Solve(
+        Document doc, List<MEPCurve> ducts, List<DuctSpec> specs, FamilyInstance?[]? previous)
+    {
+        for (int i = 0; i < ducts.Count; i++)
+            DuctFactory.Update((Duct)ducts[i], specs[i], doc.Application.VertexTolerance);
+        doc.Regenerate();
+        return JoinAll(doc, ducts, false, previous);
+    }
+
+    private static void AssertSameSystem(Document doc, List<MEPCurve> ducts)
+    {
+        long expected = DuctSystemNamed(doc, "Supply Air").Id.Value;
+        for (int i = 0; i < ducts.Count; i++)
+            AssertTrue(MepSize.SystemKey(ducts[i]) == expected, $"duct {i} system {MepSize.SystemKey(ducts[i])}, expected {expected}");
+    }
+
+    private static List<MEPCurve> BuildConverge(Document doc, out FamilyInstance?[] previous)
+    {
+        var specs = ConvergeSpecs(doc, 600, 400);
+        var ducts = specs.Select(sp => (MEPCurve)DuctFactory.Create(doc, sp)).ToList();
+        doc.Regenerate();
+        var (joints, first) = Solve(doc, ducts, specs, null);
+        AssertTrue(JointClassifier.Summarize(joints) == "Elbow 2, Transition 1" || JointClassifier.Summarize(joints).Contains("Transition"),
+            $"setup summary '{JointClassifier.Summarize(joints)}'");
+        AssertJoined(joints, first, ducts, "setup");
+        previous = first.Select(r => r.Fitting).ToArray();
+        return ducts;
+    }
+
+    [LiveTest]
+    public static void Join_DuctSizesConverge_KeepsSystem_DirectUnion(Document doc)
+    {
+        var ducts = BuildConverge(doc, out var previous);
+        // R1 widens first (still a transition), then R2 follows (equal sizes: direct union), then a quiet solve.
+        var stages = new[] { ConvergeSpecs(doc, 800, 400), ConvergeSpecs(doc, 800, 800), ConvergeSpecs(doc, 800, 800) };
+        for (int solve = 0; solve < stages.Length; solve++)
+        {
+            var specs = stages[solve];
+            var (joints, results) = Solve(doc, ducts, specs, previous);
+            if (solve == 0) { previous = results.Select(r => r.Fitting).ToArray(); AssertSameSystem(doc, ducts); continue; }
+            previous = results.Select(r => r.Fitting).ToArray();
+            AssertTrue(!joints.Any(j => j.Kind == JointKind.Unsupported),
+                $"solve {solve}: unsupported joints: {string.Join(" | ", results.Where(r => r.Detail.StartsWith("Unsupported")).Select(r => r.Detail))}");
+            AssertSameSystem(doc, ducts);
+            AssertJoined(joints, results, ducts, $"solve {solve}");
+            var union = results[joints.Select((j, i) => (j, i)).Single(t => t.j.Kind == JointKind.Union).i];
+            AssertTrue(union.Detail.Contains("· direct"), $"solve {solve}: the equal ducts join directly: {union.Detail}");
+            AssertTrue(FittingChain.EndConnector(ducts[1], 1).IsConnected && FittingChain.EndConnector(ducts[2], 0).IsConnected,
+                $"solve {solve}: R1/R2 ends are connected");
+        }
+    }
+
+    [LiveTest]
+    public static void Join_DirectUnionReleased_WhenDuctMovesAway(Document doc)
+    {
+        var ducts = BuildConverge(doc, out var previous);
+        var (_, direct) = Solve(doc, ducts, ConvergeSpecs(doc, 800, 800), previous);
+        previous = direct.Select(r => r.Fitting).ToArray();
+        AssertTrue(direct.Any(r => r.Detail.Contains("· direct")), "setup: R1/R2 are joined directly");
+
+        var moved = ConvergeSpecs(doc, 800, 800, 5000); // R2 and its arm move 5 m away from R1
+        var (joints, results) = Solve(doc, ducts, moved, previous);
+
+        var r1End = FittingChain.EndConnector(ducts[1], 1);
+        var r2Start = FittingChain.EndConnector(ducts[2], 0);
+        AssertTrue(!r1End.IsConnected || !r1End.AllRefs.Cast<Connector>().Any(c => c.Owner.Id == ducts[2].Id),
+            "R1 must not stay linked to R2 after R2 moved away");
+        AssertTrue(!r2Start.IsConnected || !r2Start.AllRefs.Cast<Connector>().Any(c => c.Owner.Id == ducts[1].Id),
+            "R2 must not stay linked to R1 after it moved away");
+        AssertTrue(!joints.Any(j => j.Kind == JointKind.Unsupported),
+            $"unsupported joints: {string.Join(" | ", results.Where(r => r.Detail.StartsWith("Unsupported")).Select(r => r.Detail))}");
+        AssertSameSystem(doc, ducts);
+    }
+
     [LiveTest]
     public static void Join_PipeWye(Document doc)
     {

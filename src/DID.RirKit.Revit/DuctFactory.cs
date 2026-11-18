@@ -52,6 +52,9 @@ public static class DuctFactory
         // Before moving anything: a connected fitting would otherwise be dragged along or break.
         FittingChain.DeleteAt(duct, 0);
         FittingChain.DeleteAt(duct, 1);
+        // A direct (fitting-less) union would stay linked to the old neighbour and block SetSystemType.
+        FittingChain.DisconnectDirect(duct, 0);
+        FittingChain.DisconnectDirect(duct, 1);
 
         // Level before the curve, so a level change cannot shift the new curve afterwards.
         SetIdIfDifferent(duct, BuiltInParameter.RBS_START_LEVEL_PARAM, spec.LevelId);

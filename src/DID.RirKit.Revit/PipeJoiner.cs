@@ -174,7 +174,10 @@ public static class PipeJoiner
 
         // Clear whatever is attached here (the old fitting with its reducers, a cap, a stale fitting).
         foreach (var end in joint.Ends)
+        {
             FittingChain.DeleteAt(pipes[end.PipeIndex], end.EndIndex);
+            if (joint.Kind != JointKind.Tap) FittingChain.DisconnectDirect(pipes[end.PipeIndex], end.EndIndex);
+        }
 
         var types = joint.Ends.Select(e => MepSize.TypeOf(pipes[e.PipeIndex])).GroupBy(t => t.Id).Select(g => g.First()).ToList();
         string suffix = "";
