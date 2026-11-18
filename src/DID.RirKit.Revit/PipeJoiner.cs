@@ -231,7 +231,8 @@ public static class PipeJoiner
     }
 
     // Runs the classic creation in a SubTransaction so a failure leaves the document as it was.
-    private static FamilyInstance? TryClassic(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, out Exception? error)
+    private static FamilyInstance? TryClassic(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, out Exception? error,
+                                              Func<FamilyInstance, bool>? accept = null)
     {
         error = null;
         var sub = new SubTransaction(doc);
@@ -239,6 +240,12 @@ public static class PipeJoiner
         try
         {
             var created = CreateClassic(doc, joint, pipes);
+            if (accept is not null && !accept(created))
+            {
+                error = new InvalidOperationException("The fitting does not match the joint geometry.");
+                sub.RollBack();
+                return null;
+            }
             sub.Commit();
             return created;
         }
@@ -286,11 +293,41 @@ public static class PipeJoiner
         // A branch that is nearly perpendicular still goes through the Tee rule, as it always did.
         if (types.All(t => RoutingPreflight.Check(t, JointKind.Tee) is null))
         {
-            var created = TryClassic(doc, new Joint(JointKind.Tee, joint.Point, joint.Ends, joint.Note), pipes, out _);
+            var created = TryClassic(doc, new Joint(JointKind.Tee, joint.Point, joint.Ends, joint.Note), pipes, out _,
+                f => TeeMatchesLateral(f, joint, pipes));
             if (created is not null) return created;
         }
         return PlaceManual(doc, joint, pipes, options?.Lateral, new[] { Autodesk.Revit.DB.PartType.Tee, Autodesk.Revit.DB.PartType.LateralTee }, true, "lateral", out suffix);
     }
+
+    // Tee tolerance (degrees): the 89.9 degree near-perpendicular branch must still pass; a real oblique branch
+    // that came out as 90 degree geometry must not.
+    private const double LateralAngleToleranceDeg = 0.5;
+
+    // Every physical connector is connected, and the branch leaves the nearer run connector at the joint's angle.
+    private static bool TeeMatchesLateral(FamilyInstance fitting, Joint joint, IReadOnlyList<MEPCurve> pipes)
+    {
+        var connectors = PhysicalConnectors(fitting).ToList();
+        if (connectors.Count != 3 || connectors.Any(c => !c.IsConnected)) return false;
+        // The run is the pair of connectors facing most nearly opposite ways; the third one is the branch
+        // (a reducer may sit between the branch connector and its pipe, so ownership cannot identify it).
+        var dirs = connectors.Select(c => c.CoordinateSystem.BasisZ).ToList();
+        (int I, int J) run = (0, 1);
+        double widest = -1;
+        for (int i = 0; i < 3; i++)
+            for (int j = i + 1; j < 3; j++)
+            {
+                double a2 = dirs[i].AngleTo(dirs[j]);
+                if (a2 > widest) { widest = a2; run = (i, j); }
+            }
+        int branch = 3 - run.I - run.J;
+        double actual = Math.Min(dirs[branch].AngleTo(dirs[run.I]), dirs[branch].AngleTo(dirs[run.J])) * 180 / Math.PI;
+        double expected = Math.Min(Angle(joint.Ends[2].Outward, joint.Ends[0].Outward), Angle(joint.Ends[2].Outward, joint.Ends[1].Outward));
+        return Math.Abs(actual - expected) <= LateralAngleToleranceDeg;
+    }
+
+    private static double Angle(Vec3 a, Vec3 b) =>
+        Math.Acos(Math.Clamp(a.Unit().Dot(b.Unit()), -1, 1)) * 180 / Math.PI;
 
     private static FamilyInstance PlaceManual(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, FamilySymbol? chosen,
                                               Autodesk.Revit.DB.PartType[] partTypes, bool needsAngle, string noun, out string suffix)

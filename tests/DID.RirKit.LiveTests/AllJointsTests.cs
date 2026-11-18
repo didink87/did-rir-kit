@@ -292,6 +292,16 @@ public static class AllJointsTests
     }
 
     [LiveTest]
+    public static void Join_DuctLateralRound60(Document doc)
+    {
+        var curves = RoundLateral(doc, RoundTeeType(doc), 60);
+        var (joints, results) = JoinAll(doc, curves, false);
+        AssertTrue(JointClassifier.Summarize(joints) == "Lateral 1", $"summary '{JointClassifier.Summarize(joints)}'");
+        AssertJoined(joints, results, curves, "round lateral 60");
+        AssertBranchAngle(results.Single(r => r.Fitting is not null).Fitting!, curves[2], 60);
+    }
+
+    [LiveTest]
     public static void Join_PipeWye(Document doc)
     {
         var type = PipeTypeNamed(doc, "Default");
