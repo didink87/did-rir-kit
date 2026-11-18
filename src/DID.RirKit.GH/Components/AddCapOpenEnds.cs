@@ -36,7 +36,7 @@ public class AddCapOpenEnds : ElementTrackerComponent
             {
                 Name = "Pipes",
                 NickName = "P",
-                Description = "Pipe to cap",
+                Description = "Pipe or duct to cap",
                 Access = GH_ParamAccess.item
             }
         ),
@@ -61,8 +61,8 @@ public class AddCapOpenEnds : ElementTrackerComponent
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-        var valid = GhInputs.TryGet<RirTypes.Element>(this, DA, "Pipes", out var goo) && goo.Value is ARDB.Plumbing.Pipe;
-        var pipe = valid ? (ARDB.Plumbing.Pipe) goo!.Value! : null;
+        var valid = GhInputs.TryGet<RirTypes.Element>(this, DA, "Pipes", out var goo) && goo.Value is ARDB.Plumbing.Pipe or ARDB.Mechanical.Duct;
+        var pipe = valid ? (ARDB.MEPCurve) goo!.Value! : null;
 
         ARDB.Document doc;
         if (pipe is not null) doc = pipe.Document;
@@ -85,7 +85,9 @@ public class AddCapOpenEnds : ElementTrackerComponent
             ARDB.FamilyInstance?[] caps;
             try
             {
-                caps = PipeCaps.CapOpenEnds(doc, pipe, new[] { previousStart, previousEnd });
+                caps = PipeCaps.CapOpenEnds(doc, pipe, new[] { previousStart, previousEnd }, out var capWarnings);
+                foreach (var note in capWarnings)
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Cap · {note}");
             }
             catch
             {

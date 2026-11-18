@@ -81,6 +81,29 @@ New-Icon 'PipeCap' {
     $g.DrawEllipse((P $dark 1.6), 14, 7, 8, 14)
 }
 
+# Duct: hollow blue rectangle (rectangular duct, end-on) with a flow arrow
+New-Icon 'Duct' {
+    param($g)
+    $g.FillRectangle((B '#E8F1FB'), 3, 5, 18, 10)
+    $g.DrawRectangle((P $blue 2.4), 3, 5, 18, 10)
+    $g.DrawRectangle((P $dark 1), 6, 8, 12, 4)
+    $g.DrawLine((P $orange 2), (Pt 3 20), (Pt 18 20))
+    $g.FillPolygon((B $orange), [System.Drawing.PointF[]]@((Pt 22 20), (Pt 17 16.5), (Pt 17 23.5)))
+}
+
+# DuctConnection: rectangular duct elbow with a green joint marker and plus
+New-Icon 'DuctConnection' {
+    param($g)
+    $g.DrawLine((P $blue 8), (Pt 2 20), (Pt 12 20))
+    $g.DrawLine((P $blue 8), (Pt 12 20), (Pt 12 4))
+    $g.DrawLine((P '#E8F1FB' 4), (Pt 2 20), (Pt 12 20))
+    $g.DrawLine((P '#E8F1FB' 4), (Pt 12 20), (Pt 12 4))
+    $g.FillEllipse((B $green), 8, 16, 8, 8)
+    $g.DrawEllipse((P $dark 1.2), 8, 16, 8, 8)
+    $g.DrawLine((P $green 2.2), (Pt 17 8), (Pt 22 8))
+    $g.DrawLine((P $green 2.2), (Pt 19.5 5.5), (Pt 19.5 10.5))
+}
+
 # SlopedRailing: sloped top rail, posts, balusters
 New-Icon 'SlopedRailing' {
     param($g)

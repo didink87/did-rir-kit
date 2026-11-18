@@ -5,6 +5,7 @@
 // One call caps every open end of the element; caps do not trim the pipe. Calling it on an element
 // without an open connector throws ArgumentException ("The element elemId has no opened piping connector.").
 
+using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Mechanical;
@@ -20,10 +21,25 @@ public static class PipeCaps
     /// connected to something other than a cap. A <paramref name="previous"/> cap (two elements, may be
     /// null) is kept when it is still valid and still the only fitting on the same end.
     /// </summary>
-    public static FamilyInstance?[] CapOpenEnds(Document doc, MEPCurve curve, FamilyInstance?[]? previous)
+    public static FamilyInstance?[] CapOpenEnds(Document doc, MEPCurve curve, FamilyInstance?[]? previous) =>
+        CapOpenEnds(doc, curve, previous, out _);
+
+    /// <summary>
+    /// As above; <paramref name="warnings"/> lists notes from placing duct caps (for example a cap family
+    /// whose size could not be matched). Pipes use the Caps routing rule through PlumbingUtils; ducts place
+    /// the Caps-rule family of the duct type with ManualFitting.PlaceCap on every open end, and throw
+    /// InvalidOperationException when the type has no Cap rule.
+    /// </summary>
+    public static FamilyInstance?[] CapOpenEnds(Document doc, MEPCurve curve, FamilyInstance?[]? previous, out List<string> warnings)
     {
-        if (curve is not Pipe pipe) throw new System.NotSupportedException("Duct caps: see Task 8");
+        warnings = new List<string>();
         doc.Regenerate();
+        if (curve is Duct duct)
+        {
+            CapDuctEnds(doc, duct, warnings);
+            return new[] { CapAt(duct, 0), CapAt(duct, 1) };
+        }
+        if (curve is not Pipe pipe) throw new System.NotSupportedException($"Capping {curve.GetType().Name} is not supported.");
         if (PlumbingUtils.HasOpenConnector(doc, pipe.Id))
         {
             PlumbingUtils.PlaceCapOnOpenEnds(doc, pipe.Id, ElementId.InvalidElementId);
@@ -33,6 +49,21 @@ public static class PipeCaps
         // A previous cap that is still attached closes its end, so no new cap is placed there and
         // CapAt returns that same element: reuse needs no separate bookkeeping.
         return new[] { CapAt(pipe, 0), CapAt(pipe, 1) };
+    }
+
+    private static void CapDuctEnds(Document doc, Duct duct, List<string> warnings)
+    {
+        FamilySymbol? cap = null;
+        for (int end = 0; end < 2; end++)
+        {
+            if (FittingChain.EndConnector(duct, end).IsConnected) continue;
+            var type = (DuctType)MepSize.TypeOf(duct);
+            cap ??= FittingPicker.CapFor(type)
+                ?? throw new System.InvalidOperationException($"Duct type '{type.Name}' has no Cap rule in its Routing Preferences.");
+            ManualFitting.PlaceCap(doc, cap, duct, end, out var warning);
+            if (warning is not null) warnings.Add(warning);
+            doc.Regenerate();
+        }
     }
 
     // The single cap that is the whole fitting chain on this end, or null.
