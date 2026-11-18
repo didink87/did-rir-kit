@@ -25,7 +25,15 @@ public static class FittingPicker
     /// asked) a writable angle parameter. Null when none qualifies. Checked by placing a temporary instance.
     /// </summary>
     public static FamilySymbol? Pick(Document doc, BuiltInCategory category, PartType[] partTypes,
-                                     ConnectorProfileType shape, int connectorCount, bool needsAngleParameter)
+                                     ConnectorProfileType shape, int connectorCount, bool needsAngleParameter) =>
+        PickAll(doc, category, partTypes, shape, connectorCount, needsAngleParameter).FirstOrDefault();
+
+    /// <summary>
+    /// Every symbol that <see cref="Pick"/> would accept, in the same order (lazily checked), so a caller can
+    /// try the next one when a family does not fit the geometry at hand.
+    /// </summary>
+    public static IEnumerable<FamilySymbol> PickAll(Document doc, BuiltInCategory category, PartType[] partTypes,
+                                                    ConnectorProfileType shape, int connectorCount, bool needsAngleParameter)
     {
         var cache = Cache.GetOrCreateValue(doc);
         var candidates = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).OfCategory(category)
@@ -44,9 +52,8 @@ public static class FittingPicker
                 // answer is cached; otherwise a later call retries instead of excluding the symbol for good.
                 if (definitive) cache[key] = ok;
             }
-            if (ok) return symbol;
+            if (ok) yield return symbol;
         }
-        return null;
     }
 
     /// <summary>The family of the first rule of the Caps group of <paramref name="type"/>'s routing preferences; null when there is none.</summary>

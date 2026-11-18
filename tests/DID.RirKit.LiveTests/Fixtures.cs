@@ -86,6 +86,25 @@ public static class Fixtures
         return type;
     }
 
+    /// <summary>
+    /// Duplicate of the pipe type 'Default' named 'DID Test Pipe Tap' whose only Junction rule is the pipe
+    /// 'Branch Connection - Welded - Generic' (a spud/tap family; works at 90 degrees only). Null when that
+    /// family is not loaded. Create it inside the test's rolled-back scope.
+    /// </summary>
+    public static PipeType? PipeTapType(Document doc)
+    {
+        var symbol = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+            .FirstOrDefault(s => s.FamilyName == "Branch Connection - Welded - Generic");
+        if (symbol is null) return null;
+        var type = (PipeType)PipeTypeNamed(doc, "Default").Duplicate("DID Test Pipe Tap");
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Junctions;
+        int old = manager.GetNumberOfRules(group);
+        manager.AddRule(group, new RoutingPreferenceRule(symbol.Id, "Branch Connection"), manager.GetNumberOfRules(group));
+        for (int i = old - 1; i >= 0; i--) manager.RemoveRule(group, i);
+        return type;
+    }
+
     public static MechanicalSystemType DuctSystemNamed(Document doc, string name)
     {
         return new FilteredElementCollector(doc).OfClass(typeof(MechanicalSystemType)).Cast<MechanicalSystemType>()
