@@ -1,6 +1,6 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eight components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eleven components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
@@ -12,6 +12,9 @@ A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.in
 | Add Duct | RI Tools / MEP | One Revit duct (rectangular, round or oval) per straight curve |
 | Add Duct Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever ducts meet |
 | Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe or duct end |
+| DID Steel Plate RIR (`S-Plate`) | DID / Struktur | Steel plate (DirectShape) from a closed boundary, with optional round holes |
+| DID Steel Bolts RIR (`S-Bolt`) | DID / Struktur | Bolt with hex head and nut through one or more steel plates |
+| DID Steel Anchors RIR (`S-Anchor`) | DID / Struktur | Anchor rod with washer and nut under a steel base plate |
 
 The pipe and duct components turn curves drawn in Rhino into a connected Revit pipe or duct network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
 

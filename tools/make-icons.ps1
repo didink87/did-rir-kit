@@ -115,4 +115,35 @@ New-Icon 'SlopedRailing' {
         $g.DrawLine((P $(if ($w -gt 2) { $dark } else { $green }) $w), (Pt $x ($y + 1)), (Pt $x 21))
     }
 }
+# SteelPlate: tilted steel plate with four corner holes
+New-Icon 'SteelPlate' {
+    param($g)
+    $pts = [System.Drawing.PointF[]]@((Pt 2 15), (Pt 13 7), (Pt 22 10), (Pt 11 19))
+    $g.FillPolygon((B '#B8C4CF'), $pts)
+    $g.DrawPolygon((P $dark 1.6), $pts)
+    foreach ($c in @((Pt 6 15), (Pt 13 10.5), (Pt 18 11), (Pt 11 16))) { $g.FillEllipse((B $dark), $c.X-1.2, $c.Y-1.2, 2.4, 2.4) }
+}
+
+# SteelBolts: bolt with hex head through a plate
+New-Icon 'SteelBolts' {
+    param($g)
+    $g.FillRectangle((B '#B8C4CF'), 2, 11, 20, 4)
+    $g.DrawRectangle((P $dark 1.2), 2, 11, 20, 4)
+    $g.FillRectangle((B $dark), 10.5, 4, 3, 17)
+    $g.FillRectangle((B $orange), 7, 2, 10, 4)
+    $g.DrawRectangle((P $dark 1.2), 7, 2, 10, 4)
+    $g.FillRectangle((B $orange), 8, 18, 8, 3)
+    $g.DrawRectangle((P $dark 1.2), 8, 18, 8, 3)
+}
+
+# SteelAnchors: anchor rod with nut above a base plate
+New-Icon 'SteelAnchors' {
+    param($g)
+    $g.FillRectangle((B '#B8C4CF'), 2, 8, 20, 3)
+    $g.DrawRectangle((P $dark 1.2), 2, 8, 20, 3)
+    $g.FillRectangle((B $dark), 10.5, 3, 3, 19)
+    $g.FillRectangle((B $green), 8, 4, 8, 3)
+    $g.DrawRectangle((P $dark 1.2), 8, 4, 8, 3)
+    $g.DrawLine((P $dark 2), (Pt 12 22), (Pt 17 22))
+}
 Get-ChildItem $out -Filter *.png | ForEach-Object { "$($_.Name) $($_.Length)" }
