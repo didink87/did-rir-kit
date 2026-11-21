@@ -42,7 +42,7 @@ public static class SteelDsTests
         var ds = MakePlate(doc, 300, 200, 10, 0, holes, 18);
         double expected = 300.0 * 200 * 10 - 2 * Math.PI * 9 * 9 * 10;
         double actual = VolumeMm3(doc, ds);
-        AssertNear(expected, actual, expected * 0.005, "plate with two holes volume (mm3)");
+        AssertNear(expected, actual, expected * 0.001, "plate with two holes volume (mm3); tolerance is well below one hole (2545 mm3)");
     }
 
     [LiveTest]
@@ -97,6 +97,9 @@ public static class SteelDsTests
         var box = updated.get_BoundingBox(null);
         AssertTrue(box is not null, "updated plate has no bounding box");
         AssertNear(20, (box!.Max.Z - box.Min.Z) * MmPerFoot, 0.01, "updated plate height (mm)");
+        AssertTrue(SteelDirectShape.TypeApplied(doc, updated, "DID PL 20"),
+            "real DirectShapeType 'DID PL 20' was not applied; the comment fallback was used (type is '"
+            + doc.GetElement(updated.GetTypeId())?.Name + "')");
         AssertTrue(SteelDirectShape.AppliedTypeName(doc, updated) == "DID PL 20",
             $"type name should be 'DID PL 20', was '{SteelDirectShape.AppliedTypeName(doc, updated)}'");
     }

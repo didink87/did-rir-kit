@@ -87,6 +87,10 @@ public static class SteelDirectShape
         return doc.GetElement(e.GetTypeId())?.Name;
     }
 
+    /// <summary>True when the element's type is a real DirectShapeType with the given name (not the comment fallback).</summary>
+    public static bool TypeApplied(Document doc, Element e, string typeName)
+        => doc.GetElement(e.GetTypeId()) is DirectShapeType t && t.Name == typeName;
+
     // Assigns a DirectShapeType (find-or-create by name + category); falls back to the instance comment when Revit refuses.
     private static void ApplyType(Document doc, DirectShape ds, ElementId category, string typeName)
     {
