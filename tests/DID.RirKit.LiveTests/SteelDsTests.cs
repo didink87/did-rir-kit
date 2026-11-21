@@ -21,7 +21,7 @@ public static class SteelDsTests
     public static void SteelDs_Plate_Thickness_Exact(Document doc)
     {
         var ds = MakePlate(doc, 300, 200, 10, 0, Array.Empty<XYZ>(), 0);
-        var box = ds.get_BoundingBox(null);
+        var box = BoxOf(doc, ds);
         AssertTrue(box is not null, "plate has no bounding box");
         AssertNear(10, (box!.Max.Z - box.Min.Z) * MmPerFoot, 0.01, "flat plate height (mm)");
     }
@@ -64,7 +64,7 @@ public static class SteelDsTests
         var shape = SteelSolids.Bolt(frame, BoltLayout.For(d, grip), d, ElementId.InvalidElementId);
         var ds = SteelDirectShape.CreateOrUpdate(doc, null, SteelKind.Bolt, shape,
             SteelDirectShape.TypeName(SteelKind.Bolt, 16, 0), "bolt-test", string.Empty);
-        var box = ds.get_BoundingBox(null);
+        var box = BoxOf(doc, ds);
         AssertTrue(box is not null, "bolt has no bounding box");
         AssertNear(0.625 * 16 + 20 + 0.8 * 16 + 0.3 * 16, (box!.Max.Z - box.Min.Z) * MmPerFoot, 0.05, "bolt length along Z (mm)");
     }
@@ -77,7 +77,7 @@ public static class SteelDsTests
         var shape = SteelSolids.Anchor(frame, AnchorLayout.For(d, length, t), d, ElementId.InvalidElementId);
         var ds = SteelDirectShape.CreateOrUpdate(doc, null, SteelKind.Anchor, shape,
             SteelDirectShape.TypeName(SteelKind.Anchor, 20, 400), "anchor-test", string.Empty);
-        var box = ds.get_BoundingBox(null);
+        var box = BoxOf(doc, ds);
         AssertTrue(box is not null, "anchor has no bounding box");
         AssertNear(420 + 1.4 * 20, (box!.Max.Z - box.Min.Z) * MmPerFoot, 0.05, "anchor length along Z (mm)");
     }
@@ -94,7 +94,7 @@ public static class SteelDsTests
             SteelDirectShape.TypeName(SteelKind.Plate, 20, 0), "plate-t20", record.Serialize());
 
         AssertTrue(updated.Id == id, "update should keep the element id");
-        var box = updated.get_BoundingBox(null);
+        var box = BoxOf(doc, updated);
         AssertTrue(box is not null, "updated plate has no bounding box");
         AssertNear(20, (box!.Max.Z - box.Min.Z) * MmPerFoot, 0.01, "updated plate height (mm)");
         AssertTrue(SteelDirectShape.TypeApplied(doc, updated, "DID PL 20"),
@@ -189,10 +189,19 @@ public static class SteelDsTests
             SteelDirectShape.TypeName(SteelKind.Plate, tMm, 0), "plate-sig", record.Serialize());
     }
 
+    private static BoundingBoxXYZ? BoxOf(Document doc, Element e)
+    {
+        doc.Regenerate();
+        return e.get_BoundingBox(null);
+    }
+
     private static double VolumeMm3(Document doc, Element e)
     {
+        doc.Regenerate();
+        var geometry = e.get_Geometry(new Options());
+        AssertTrue(geometry is not null, "element has no geometry after Regenerate");
         double feet3 = 0;
-        foreach (var obj in e.get_Geometry(new Options()))
+        foreach (var obj in geometry!)
             if (obj is Solid s && s.Volume > 0) feet3 += s.Volume;
         AssertTrue(feet3 > 0, "element has no solid geometry");
         return feet3 * MmPerFoot * MmPerFoot * MmPerFoot;
