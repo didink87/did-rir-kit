@@ -32,4 +32,10 @@ public class SteelSignatureTests
         Assert.Equal(SteelSignature.Fastener("bolt", f, 16, 20, 7, Tol), SteelSignature.Fastener("bolt", g, 16, 20 + 1e-6, 7, Tol));
         Assert.NotEqual(SteelSignature.Fastener("bolt", f, 16, 20, 7, Tol), SteelSignature.Fastener("anchor", f, 16, 20, 7, Tol));
     }
+
+    [Fact] public void Signature_AnchorGripChange_Differs()
+    {
+        var f = FastenerFrame.At(V(1, 2, 3), V(0, 0, 1));
+        Assert.NotEqual(SteelSignature.Fastener("anchor", f, 20, 400, 7, Tol, 10), SteelSignature.Fastener("anchor", f, 20, 400, 7, Tol, 12));
+    }
 }

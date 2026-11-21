@@ -31,7 +31,8 @@ public static class SteelSignature
             materialId.ToString(CultureInfo.InvariantCulture));
     }
 
-    public static string Fastener(string kind, FastenerFrame f, double d, double lengthOrGrip, long materialId, double tol)
+    /// <summary>For anchors pass the plate grip as <paramref name="grip"/> too: the layout depends on it. Null leaves the string as for bolts.</summary>
+    public static string Fastener(string kind, FastenerFrame f, double d, double lengthOrGrip, long materialId, double tol, double? grip = null)
     {
         if (!(tol > 0)) throw new ArgumentException("Tolerance must be greater than zero.");
         return string.Join("|",
@@ -41,6 +42,7 @@ public static class SteelSignature
             V(f.Axis, 1e-6),
             Q(d, tol),
             Q(lengthOrGrip, tol),
-            materialId.ToString(CultureInfo.InvariantCulture));
+            materialId.ToString(CultureInfo.InvariantCulture))
+            + (grip is double g ? "|grip" + Q(g, tol) : "");
     }
 }

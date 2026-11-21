@@ -97,19 +97,21 @@ public abstract class AddSteelFastenerBase : ElementTrackerComponent
                 FastenerFrame frame;
                 IList<ARDB.GeometryObject> shape;
                 double sigLength;
+                double? sigGrip = null;
                 string kind;
                 try
                 {
                     double grip;
                     (frame, grip) = FastenerPlacement.ThroughPlates(p, axis, plates, tol);
                     (shape, sigLength, kind) = Build(frame, grip, diameterFeet, lengthFeet, materialId);
+                    if (Kind == SteelKind.Anchor) sigGrip = grip;
                 }
                 catch (Exception e) when (e is ArgumentException or InvalidOperationException)
                 {
                     throw new RuntimeException(e.Message);
                 }
 
-                var signature = SteelSignature.Fastener(kind, frame, diameterFeet, sigLength, materialId.Value, tol);
+                var signature = SteelSignature.Fastener(kind, frame, diameterFeet, sigLength, materialId.Value, tol, sigGrip);
                 var typeName = SteelDirectShape.TypeName(Kind, diameterFeet * 304.8, lengthFeet * 304.8);
                 Message = typeName;
 
