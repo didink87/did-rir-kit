@@ -1,6 +1,6 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eight components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eleven components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
@@ -12,6 +12,9 @@ A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.in
 | Add Duct | RI Tools / MEP | One Revit duct (rectangular, round or oval) per straight curve |
 | Add Duct Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever ducts meet |
 | Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe or duct end |
+| DID Steel Plate RIR (`S-Plate`) | DID / Struktur | Steel plate (DirectShape) from a closed boundary, with optional round holes |
+| DID Steel Bolts RIR (`S-Bolt`) | DID / Struktur | Bolt with hex head and nut through one or more steel plates |
+| DID Steel Anchors RIR (`S-Anchor`) | DID / Struktur | Anchor rod with washer and nut under a steel base plate |
 
 The pipe and duct components turn curves drawn in Rhino into a connected Revit pipe or duct network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
 
@@ -213,6 +216,22 @@ Add Pipe Connection has the same `Taps`, `Lateral Fitting` and `Wye Fitting` inp
 | Caps | Caps added at the open ends |
 
 Ends connected to another element are left alone. The cap family comes from the *Caps* routing rule of the pipe or duct type. A rectangular duct cap family that cannot take the duct's size is placed with the Warning `Cap · size not matched`.
+
+### DID Steel Plate RIR (`S-Plate`), DID Steel Bolts RIR (`S-Bolt`), DID Steel Anchors RIR (`S-Anchor`)
+
+Steel connection parts as pinned DirectShapes in the Structural Connection categories (Plates, Bolts, Anchors). Advance Steel is not used (it hung Revit); see `docs/PRINSIP-RIR.md`, Steel as DirectShape. All lengths are model units; empty optional inputs use the defaults below.
+
+| Component | Main inputs (default) | Output |
+| --- | --- | --- |
+| Steel Plate | Boundary (closed polyline), Thickness (10 mm), Justification (0 Bottom, 1 Center, 2 Top; 0), Flip (false), Holes (centres), Hole Diameter (18 mm), Material | Plate |
+| Steel Bolts | Connect (plates; the first sets the default Direction and must contain the point; the head sits on the outermost face along Direction, the nut beyond the opposite one), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
+| Steel Anchors | Host (base plate), Point, Direction (plate normal), Diameter (20 mm), Length below the plate (400 mm), Material | Anchor |
+
+- Bolts and anchors need plates made by *DID Steel Plate RIR*; the fastener axis must cross every plate inside its boundary (otherwise that item fails and the others continue).
+- Holes are cut by the plate's `Holes` input. Bolts and anchors do **not** cut holes.
+- Sizes appear in schedules through **Comments** (`DID PL 10`, `DID Bolt M16`, `DID Anchor M20 L400`), because Structural Connection schedules have no Family and Type field. Comments is only written when it is empty or already matches `DID PL `, `DID Bolt ` or `DID Anchor `.
+- A plate in `Connect` that is empty or deleted is skipped; the bolt is rebuilt through the remaining plates. A plate recreated with the same geometry keeps its bolts.
+- Recomputing keeps ElementIds; an element you unpin is left alone with a RIR warning.
 
 ## Workflow: from Rhino curves with User Text (as in the video)
 
