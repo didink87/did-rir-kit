@@ -29,7 +29,7 @@ public class AddSteelPlate : ElementTrackerComponent
     (
         name: "DID Steel Plate RIR",
         nickname: "S-Plate",
-        description: "Adds a steel plate (DirectShape) from a closed boundary of straight segments, with optional round holes. The boundary may be flat, sloped or vertical. Connected bolts and anchors read the plate, so reconnect them after the plate changes.",
+        description: "Adds a steel plate (DirectShape) from a closed boundary of straight segments, with optional round holes. The boundary may be flat, sloped or vertical.",
         category: "DID",
         subCategory: "Struktur"
     )
@@ -191,6 +191,7 @@ public class AddSteelPlate : ElementTrackerComponent
                 {
                     var outline = PlateOutline.From(vertices, flip, tol);
                     record = new PlateRecord(outline, thicknessFeet, (PlateJustification) justification);
+                    SteelShapes.ValidatePlateEdges(outline, holes.Count > 0 ? holeDiameterFeet : 0, document.Application.ShortCurveTolerance);
                     SteelShapes.ValidateHoles(outline, holes, holeDiameterFeet, tol);
                 }
                 catch (ArgumentException e) { throw new RuntimeException(e.Message); }
@@ -212,7 +213,7 @@ public class AddSteelPlate : ElementTrackerComponent
                         var solid = SteelSolids.Plate(record, holeCenters, holeDiameterFeet, materialId);
                         plate = SteelDirectShape.CreateOrUpdate(document, old, SteelKind.Plate, new List<ARDB.GeometryObject> { solid }, typeName, signature, record.Serialize());
                     }
-                    catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+                    catch (Exception e) when (e is ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
                     {
                         throw new RuntimeException(e.Message);
                     }

@@ -37,6 +37,33 @@ public class FastenerPlacementTests
         Assert.Contains("outside", ex.Message);
     }
 
+    [Fact] public void ThroughPlates_LaterallyOffsetSecondPlate_Throws()
+    {
+        var far = new PlateRecord(PlateOutline.From(new[] { V(1000, 1000, 10), V(1200, 1000, 10), V(1200, 1200, 10), V(1000, 1200, 10) }, false, Tol), 10, PlateJustification.Bottom);
+        var ex = Assert.Throws<ArgumentException>(() => FastenerPlacement.ThroughPlates(V(0, 0, 0), null, new[] { Flat(0, 10), far }, Tol));
+        Assert.Contains("plate 1", ex.Message);
+    }
+
+    [Fact] public void ThroughPlates_TiltedAxis_ChecksAxisCrossing()
+    {
+        // Point 100 above the plate at x=50, axis (-1,0,1): crossing at z=0 is x=150 (outside 100) although the
+        // normal projection (x=50) is inside.
+        Assert.Throws<ArgumentException>(() => FastenerPlacement.ThroughPlates(V(50, 0, 100), V(-1, 0, 1), new[] { Flat(0, 10) }, Tol));
+        // Opposite: projection (x=150) is outside but the crossing (x=150-100=50) is inside.
+        var (_, grip) = FastenerPlacement.ThroughPlates(V(150, 0, 100), V(1, 0, 1), new[] { Flat(0, 10) }, Tol);
+        Assert.True(grip > 10);
+    }
+
+    [Fact] public void ValidateSizes_TooSmall_Throws()
+    {
+        var o = Flat(0, 10).Outline;
+        Assert.Throws<ArgumentException>(() => SteelShapes.ValidatePlateEdges(o, 0, 500));
+        SteelShapes.ValidatePlateEdges(o, 18, 0.01);
+        Assert.Throws<ArgumentException>(() => SteelShapes.ValidatePlateEdges(o, 0.001, 0.01));
+        Assert.Throws<ArgumentException>(() => SteelShapes.ValidateFastenerDiameter(0.001, 0.01));
+        SteelShapes.ValidateFastenerDiameter(16, 0.01);
+    }
+
     [Fact] public void ThroughPlates_NoPlates_Throws() =>
         Assert.Throws<ArgumentException>(() => FastenerPlacement.ThroughPlates(V(0, 0, 0), null, Array.Empty<PlateRecord>(), Tol));
 }

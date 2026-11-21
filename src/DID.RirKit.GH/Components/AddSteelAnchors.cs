@@ -77,7 +77,7 @@ public class AddSteelAnchors : AddSteelFastenerBase
             {
                 Name = "Direction",
                 NickName = "D",
-                Description = "Anchor axis, pointing from the rod end towards the nut. Empty uses the plate normal",
+                Description = "Anchor axis, pointing from the rod end towards the nut. Empty uses the plate normal, so Flip=true on the plate makes the anchor point the other way; give Direction to override",
                 Optional = true
             }, ParamRelevance.Occasional
         ),

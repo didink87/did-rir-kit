@@ -83,13 +83,15 @@ public static class SteelDirectShape
     public static string? AppliedTypeName(Document doc, Element e)
     {
         var comment = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString();
-        if (!string.IsNullOrEmpty(comment) && comment!.StartsWith("DID ", StringComparison.Ordinal)) return comment;
+        if (!string.IsNullOrEmpty(comment) && OwnedComment.IsMatch(comment)) return comment;
         return doc.GetElement(e.GetTypeId())?.Name;
     }
 
     /// <summary>True when the element's type is a real DirectShapeType with the given name (not the comment fallback).</summary>
     public static bool TypeApplied(Document doc, Element e, string typeName)
         => doc.GetElement(e.GetTypeId()) is DirectShapeType t && t.Name == typeName;
+
+    private static readonly System.Text.RegularExpressions.Regex OwnedComment = new(@"^DID (PL|Bolt|Anchor) ", System.Text.RegularExpressions.RegexOptions.Compiled);
 
     // Assigns a DirectShapeType (find-or-create by name + category) when Revit accepts it. The type name is always
     // written to Comments too (the only schedulable carrier in the Structural Connection categories), but a user
@@ -109,7 +111,7 @@ public static class SteelDirectShape
         var comments = ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
         if (comments is null || comments.IsReadOnly) return;
         var current = comments.AsString();
-        if (string.IsNullOrEmpty(current) || current!.StartsWith("DID ", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(current) || OwnedComment.IsMatch(current!))
             comments.Set(typeName);
     }
 }

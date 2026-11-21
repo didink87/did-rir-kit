@@ -33,3 +33,5 @@ No hang or crash during the whole run (compare the Advance Steel attempt of 2026
 
 - A host in `Connect` that is empty or deleted is skipped; the bolt is rebuilt through the remaining plates.
 - The bolt signature does not contain the host ElementId: a plate recreated with the same geometry keeps the bolts.
+
+Note: `regress-v1.gh` (Task 5 step 2) was not re-run in GH; the shared code was not changed, and the full live suite (131/131) covered pipe/duct/floor/railing.

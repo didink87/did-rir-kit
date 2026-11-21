@@ -46,3 +46,7 @@ User butuh detail baja (pelat, baut, angkur) dari Grasshopper ke Revit, tanpa cr
 ## Sisa untuk builder
 
 Penamaan internal, pesan error, ikon (boleh pakai ulang PNG lama `SteelPlate/SteelBolts/SteelAnchors` dari `e992813`).
+
+## Revisi 2026-11-21
+
+Ukuran sampai ke schedule lewat Comments (schedule Structural Connection tidak punya field Type Name; lihat PRINSIP-RIR Finding 23). Nama type tetap diterapkan.

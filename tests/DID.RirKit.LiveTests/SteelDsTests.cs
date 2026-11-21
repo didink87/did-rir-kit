@@ -121,6 +121,12 @@ public static class SteelDsTests
         var shape30 = new List<GeometryObject> { SteelSolids.Plate(again, Array.Empty<XYZ>(), 0, ElementId.InvalidElementId) };
         var kept = SteelDirectShape.CreateOrUpdate(doc, updated, SteelKind.Plate, shape30, "DID PL 30", "s30", again.Serialize());
         AssertTrue(kept.get_Parameter(P)?.AsString() == "abc", "a user comment must be kept");
+
+        kept.get_Parameter(P).Set("DID check");
+        var again2 = Record(300, 200, 40, 0);
+        var shape40 = new List<GeometryObject> { SteelSolids.Plate(again2, Array.Empty<XYZ>(), 0, ElementId.InvalidElementId) };
+        var kept2 = SteelDirectShape.CreateOrUpdate(doc, kept, SteelKind.Plate, shape40, "DID PL 40", "s40", again2.Serialize());
+        AssertTrue(kept2.get_Parameter(P)?.AsString() == "DID check", "a user note starting with 'DID ' must be kept");
     }
 
     [LiveTest]

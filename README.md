@@ -224,12 +224,12 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 | Component | Main inputs (default) | Output |
 | --- | --- | --- |
 | Steel Plate | Boundary (closed polyline), Thickness (10 mm), Justification (0 Bottom, 1 Center, 2 Top; 0), Flip (false), Holes (centres), Hole Diameter (18 mm), Material | Plate |
-| Steel Bolts | Connect (plates, the first carries the head), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
+| Steel Bolts | Connect (plates; the first sets the default Direction and must contain the point; the head sits on the outermost face along Direction, the nut beyond the opposite one), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
 | Steel Anchors | Host (base plate), Point, Direction (plate normal), Diameter (20 mm), Length below the plate (400 mm), Material | Anchor |
 
-- Bolts and anchors need plates made by *DID Steel Plate RIR*; the point is projected onto the first plate and must lie inside its boundary (otherwise that item fails and the others continue).
+- Bolts and anchors need plates made by *DID Steel Plate RIR*; the fastener axis must cross every plate inside its boundary (otherwise that item fails and the others continue).
 - Holes are cut by the plate's `Holes` input. Bolts and anchors do **not** cut holes.
-- Sizes appear in schedules through **Comments** (`DID PL 10`, `DID Bolt M16`, `DID Anchor M20 L400`), because Structural Connection schedules have no Family and Type field. Comments is only written when it is empty or already starts with `DID `.
+- Sizes appear in schedules through **Comments** (`DID PL 10`, `DID Bolt M16`, `DID Anchor M20 L400`), because Structural Connection schedules have no Family and Type field. Comments is only written when it is empty or already matches `DID PL `, `DID Bolt ` or `DID Anchor `.
 - A plate in `Connect` that is empty or deleted is skipped; the bolt is rebuilt through the remaining plates. A plate recreated with the same geometry keeps its bolts.
 - Recomputing keeps ElementIds; an element you unpin is left alone with a RIR warning.
 

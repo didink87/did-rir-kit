@@ -55,6 +55,34 @@ public static class SteelShapes
         return pts;
     }
 
+    /// <summary>Shortest boundary edge of the outline.</summary>
+    public static double MinEdge(PlateOutline o)
+    {
+        var pts = o.Points;
+        var min = double.PositiveInfinity;
+        for (var i = 0; i < pts.Count; i++)
+            min = Math.Min(min, pts[i].DistanceTo(pts[(i + 1) % pts.Count]));
+        return min;
+    }
+
+    /// <summary>Throws when a plate edge or (when holeD > 0) the half-circle edge of a hole is shorter than Revit's short-curve tolerance.</summary>
+    public static void ValidatePlateEdges(PlateOutline o, double holeD, double shortCurveTol)
+    {
+        var e = MinEdge(o);
+        if (e < shortCurveTol)
+            throw new ArgumentException($"A plate boundary edge is too short ({e:0.#####} ft < Revit short curve tolerance {shortCurveTol:0.#####} ft).");
+        if (holeD > 0 && Math.PI * holeD / 2 < shortCurveTol)
+            throw new ArgumentException($"Hole Diameter is too small: its arcs would be shorter than Revit's short curve tolerance ({shortCurveTol:0.#####} ft).");
+    }
+
+    /// <summary>Throws when a bolt or anchor diameter makes the smallest edge (hexagon edge = 1.5 d / sqrt 3) shorter than Revit's short-curve tolerance.</summary>
+    public static void ValidateFastenerDiameter(double d, double shortCurveTol)
+    {
+        var edge = 1.5 * d / Math.Sqrt(3);
+        if (edge < shortCurveTol)
+            throw new ArgumentException($"Diameter is too small: the nut/head edges ({edge:0.#####} ft) would be shorter than Revit's short curve tolerance ({shortCurveTol:0.#####} ft).");
+    }
+
     /// <summary>Throws when a hole centre (projected onto the outline plane) is outside the polygon or closer than holeD/2 to an edge.</summary>
     public static void ValidateHoles(PlateOutline o, IReadOnlyList<Vec3> holes, double holeD, double tol)
     {

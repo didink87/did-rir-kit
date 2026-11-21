@@ -22,7 +22,7 @@ public class AddSteelBolts : AddSteelFastenerBase
     (
         name: "DID Steel Bolts RIR",
         nickname: "S-Bolt",
-        description: "Adds one bolt (DirectShape) per point through steel plates made by DID Steel Plate RIR. The head sits on the top face of the first plate; the nut sits below the last plate."
+        description: "Adds one bolt (DirectShape) per point through steel plates made by DID Steel Plate RIR. The first plate sets the default Direction and must contain the point. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face."
     )
     { }
 
@@ -56,7 +56,7 @@ public class AddSteelBolts : AddSteelFastenerBase
             {
                 Name = "Connect",
                 NickName = "C",
-                Description = "Steel plates to connect, made by DID Steel Plate RIR. The first plate carries the bolt head",
+                Description = "Steel plates to connect, made by DID Steel Plate RIR. The first plate sets the default Direction and must contain the point. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face",
                 Access = GH_ParamAccess.list
             }
         ),
