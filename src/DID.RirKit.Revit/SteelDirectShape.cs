@@ -91,7 +91,9 @@ public static class SteelDirectShape
     public static bool TypeApplied(Document doc, Element e, string typeName)
         => doc.GetElement(e.GetTypeId()) is DirectShapeType t && t.Name == typeName;
 
-    // Assigns a DirectShapeType (find-or-create by name + category); falls back to the instance comment when Revit refuses.
+    // Assigns a DirectShapeType (find-or-create by name + category) when Revit accepts it. The type name is always
+    // written to Comments too (the only schedulable carrier in the Structural Connection categories), but a user
+    // comment is never overwritten.
     private static void ApplyType(Document doc, DirectShape ds, ElementId category, string typeName)
     {
         try
@@ -100,15 +102,14 @@ public static class SteelDirectShape
                 .FirstOrDefault(t => t.Name == typeName && t.Category?.Id == category)
                 ?? DirectShapeType.Create(doc, typeName, category);
             ds.SetTypeId(type.Id);
-            ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(string.Empty);
         }
-        catch (Autodesk.Revit.Exceptions.ArgumentException)
-        {
-            ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(typeName);
-        }
-        catch (Autodesk.Revit.Exceptions.InvalidOperationException)
-        {
-            ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(typeName);
-        }
+        catch (Autodesk.Revit.Exceptions.ArgumentException) { }
+        catch (Autodesk.Revit.Exceptions.InvalidOperationException) { }
+
+        var comments = ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS);
+        if (comments is null || comments.IsReadOnly) return;
+        var current = comments.AsString();
+        if (string.IsNullOrEmpty(current) || current!.StartsWith("DID ", StringComparison.Ordinal))
+            comments.Set(typeName);
     }
 }

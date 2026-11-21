@@ -105,6 +105,25 @@ public static class SteelDsTests
     }
 
     [LiveTest]
+    public static void SteelDs_Comments_CarryTypeName(Document doc)
+    {
+        const BuiltInParameter P = BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS;
+        var ds = MakePlate(doc, 300, 200, 10, 0, Array.Empty<XYZ>(), 0);
+        AssertTrue(ds.get_Parameter(P)?.AsString() == "DID PL 10", $"comments should be 'DID PL 10', was '{ds.get_Parameter(P)?.AsString()}'");
+
+        var record = Record(300, 200, 20, 0);
+        var shape = new List<GeometryObject> { SteelSolids.Plate(record, Array.Empty<XYZ>(), 0, ElementId.InvalidElementId) };
+        var updated = SteelDirectShape.CreateOrUpdate(doc, ds, SteelKind.Plate, shape, "DID PL 20", "s20", record.Serialize());
+        AssertTrue(updated.get_Parameter(P)?.AsString() == "DID PL 20", $"comments should be 'DID PL 20', was '{updated.get_Parameter(P)?.AsString()}'");
+
+        updated.get_Parameter(P).Set("abc");
+        var again = Record(300, 200, 30, 0);
+        var shape30 = new List<GeometryObject> { SteelSolids.Plate(again, Array.Empty<XYZ>(), 0, ElementId.InvalidElementId) };
+        var kept = SteelDirectShape.CreateOrUpdate(doc, updated, SteelKind.Plate, shape30, "DID PL 30", "s30", again.Serialize());
+        AssertTrue(kept.get_Parameter(P)?.AsString() == "abc", "a user comment must be kept");
+    }
+
+    [LiveTest]
     public static void SteelDs_Category_IsExpected(Document doc)
     {
         var frame = FastenerFrame.At(Vec3.Zero, Vec3.UnitZ);
