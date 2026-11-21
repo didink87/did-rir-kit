@@ -217,6 +217,22 @@ Add Pipe Connection has the same `Taps`, `Lateral Fitting` and `Wye Fitting` inp
 
 Ends connected to another element are left alone. The cap family comes from the *Caps* routing rule of the pipe or duct type. A rectangular duct cap family that cannot take the duct's size is placed with the Warning `Cap · size not matched`.
 
+### DID Steel Plate RIR (`S-Plate`), DID Steel Bolts RIR (`S-Bolt`), DID Steel Anchors RIR (`S-Anchor`)
+
+Steel connection parts as pinned DirectShapes in the Structural Connection categories (Plates, Bolts, Anchors). Advance Steel is not used (it hung Revit); see `docs/PRINSIP-RIR.md`, Steel as DirectShape. All lengths are model units; empty optional inputs use the defaults below.
+
+| Component | Main inputs (default) | Output |
+| --- | --- | --- |
+| Steel Plate | Boundary (closed polyline), Thickness (10 mm), Justification (0 Bottom, 1 Center, 2 Top; 0), Flip (false), Holes (centres), Hole Diameter (18 mm), Material | Plate |
+| Steel Bolts | Connect (plates, the first carries the head), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
+| Steel Anchors | Host (base plate), Point, Direction (plate normal), Diameter (20 mm), Length below the plate (400 mm), Material | Anchor |
+
+- Bolts and anchors need plates made by *DID Steel Plate RIR*; the point is projected onto the first plate and must lie inside its boundary (otherwise that item fails and the others continue).
+- Holes are cut by the plate's `Holes` input. Bolts and anchors do **not** cut holes.
+- Sizes appear in schedules through **Comments** (`DID PL 10`, `DID Bolt M16`, `DID Anchor M20 L400`), because Structural Connection schedules have no Family and Type field. Comments is only written when it is empty or already starts with `DID `.
+- A plate in `Connect` that is empty or deleted is skipped; the bolt is rebuilt through the remaining plates. A plate recreated with the same geometry keeps its bolts.
+- Recomputing keeps ElementIds; an element you unpin is left alone with a RIR warning.
+
 ## Workflow: from Rhino curves with User Text (as in the video)
 
 1. In Rhino draw curves on layer `MEP::Pipes`. Give each curve User Text: `System Type` (for example `Domestic Cold Water`), `Pipe Type` (for example `Default`) and `Diameter` (in model units).
