@@ -1,0 +1,378 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using DID.RirKit.GH.Support;
+using DID.RirKit.Revit;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Parameters;
+using RhinoInside.Revit.Convert.Geometry;
+using RhinoInside.Revit.GH.Components;
+using RhinoInside.Revit.GH.ElementTracking;
+using RhinoInside.Revit.GH.Exceptions;
+using ARDB = Autodesk.Revit.DB;
+using GhInputs = DID.RirKit.GH.Support.Inputs;
+using RirParams = RhinoInside.Revit.GH.Parameters;
+using RirTypes = RhinoInside.Revit.GH.Types;
+
+namespace DID.RirKit.GH.Components;
+
+/// <summary>
+/// Revit's "Connect Into" for one fixture per iteration: from each piping connector a drop, an armover and a
+/// tap into the nearest branch pipe of the same system classification. Each iteration owns a fixed set of
+/// tracked positions: MaxConnectors slots × (drop, arm) under Pipes and × (elbow, tap) under Fittings.
+/// </summary>
+public class AddFixtureConnection : ElementTrackerComponent
+{
+    public override Guid ComponentGuid => new("228C50F4-3ED0-415E-AFE6-1AE7A010A548");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("FixtureConnection");
+
+    public AddFixtureConnection() : base
+    (
+        name: "Add Fixture Connection",
+        nickname: "FixCon",
+        description: "Connects each piping connector of a fixture (sprinkler, plumbing fixture, equipment) to the nearest pipe of the same system classification: a drop out of the connector, an armover and a tap. The branch pipe is never split or moved",
+        category: "RI Tools",
+        subCategory: "MEP"
+    )
+    { }
+
+    protected override ParamDefinition[] Inputs => inputs;
+    static readonly ParamDefinition[] inputs =
+    {
+        new ParamDefinition
+        (
+            new RirParams.Document
+            {
+                Name = "Document",
+                NickName = "DOC",
+                Description = "Document of the fixture and pipes. Empty uses the active Revit document",
+                Optional = true
+            }, ParamRelevance.Occasional
+        ),
+        new ParamDefinition
+        (
+            // FamilyInstance, not HostObject: RIR's HostObject parameter only accepts ARDB.HostObject (walls,
+            // pipes, ...), and sprinklers or plumbing fixtures are family instances.
+            new RirParams.FamilyInstance
+            {
+                Name = "Fixture",
+                NickName = "F",
+                Description = "Family instance with pipe connectors (sprinkler, plumbing fixture, mechanical equipment, pipe accessory)",
+                Access = GH_ParamAccess.item
+            }
+        ),
+        new ParamDefinition
+        (
+            new RirParams.HostObject
+            {
+                Name = "Pipes",
+                NickName = "P",
+                Description = "Branch pipes the fixture may connect to. Each connector picks the nearest pipe of its own system classification",
+                Access = GH_ParamAccess.list
+            }
+        ),
+        new ParamDefinition
+        (
+            new RirParams.ElementType
+            {
+                Name = "Pipe Type",
+                NickName = "PT",
+                Description = "Pipe type of the drop and armover. Empty uses the type of the branch pipe",
+                Optional = true,
+                SelectedBuiltInCategory = ARDB.BuiltInCategory.OST_PipeCurves
+            }, ParamRelevance.Primary
+        ),
+        new ParamDefinition
+        (
+            new Param_Number
+            {
+                Name = "Diameter",
+                NickName = "D",
+                Description = "Armover diameter in Rhino model units. Empty uses the fixture connector size. The drop always takes the connector size",
+                Optional = true
+            }, ParamRelevance.Primary
+        ),
+        new ParamDefinition
+        (
+            new Param_Number
+            {
+                Name = "Max Distance",
+                NickName = "MD",
+                Description = "Longest armover in Rhino model units. Pipes farther away are ignored. Default 2 m",
+                Optional = true
+            }, ParamRelevance.Primary
+        ),
+    };
+
+    protected override ParamDefinition[] Outputs => outputs;
+    static readonly ParamDefinition[] outputs =
+    {
+        new ParamDefinition
+        (
+            new RirParams.HostObject
+            {
+                Name = _Pipes_,
+                NickName = "P",
+                Description = "Drops and armovers of this fixture",
+                Access = GH_ParamAccess.list
+            }
+        ),
+        new ParamDefinition
+        (
+            new RirParams.FamilyInstance
+            {
+                Name = _Fittings_,
+                NickName = "C",
+                Description = "Elbows and taps of this fixture",
+                Access = GH_ParamAccess.list
+            }
+        ),
+        new ParamDefinition
+        (
+            new Param_String
+            {
+                Name = _Detail_,
+                NickName = "D",
+                Description = "One line per fixture connector: what connected, what failed and why",
+                Access = GH_ParamAccess.list
+            }
+        ),
+    };
+
+    const string _Pipes_ = "Pipes";
+    const string _Fittings_ = "Fittings";
+    const string _Detail_ = "Detail";
+
+    const double DefaultMaxDistanceFeet = 2.0 / 0.3048; // 2 m
+
+    int connectedCount, failedCount;
+
+    // Across the iterations of one solve: pipes written back and the document, for the release in AfterSolveInstance.
+    readonly HashSet<ARDB.ElementId> writtenPipes = new();
+    readonly HashSet<ARDB.ElementId> writtenFittings = new();
+    ARDB.Document? solvedDocument;
+
+    protected override void BeforeSolveInstance()
+    {
+        connectedCount = 0;
+        failedCount = 0;
+        writtenPipes.Clear();
+        writtenFittings.Clear();
+        solvedDocument = null;
+        base.BeforeSolveInstance();
+    }
+
+    protected override void AfterSolveInstance()
+    {
+        // Before base: the tracking streams and the transaction chain are still open here, and this also runs
+        // when no iteration did (a wired Fixture or Pipes input with no data is never optional in RIR's ZUI).
+        ReleaseDroppedDrops();
+        base.AfterSolveInstance();
+        Message = $"{connectedCount} connected / {failedCount} failed";
+    }
+
+    protected override void TrySolveInstance(IGH_DataAccess DA)
+    {
+        if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var docGoo) || !docGoo.IsValid) return;
+        var doc = docGoo.Value;
+        solvedDocument = doc;
+
+        // Inputs are read without throwing: an exception before the tracked positions are read and written
+        // would shift every later iteration's positions. Errors are thrown inside UpdateDocument instead.
+        var hasFixture = GhInputs.TryGet<RirTypes.Element>(this, DA, "Fixture", out var fixtureGoo) && fixtureGoo.Value is not null;
+        var fixture = hasFixture ? fixtureGoo!.Value as ARDB.FamilyInstance : null;
+        var error = InputError(DA, doc, hasFixture, fixtureGoo, fixture, out var pipeTypeId, out var armDiameter, out var maxDistance);
+
+        GhInputs.TryGetList<RirTypes.Element>(this, DA, "Pipes", out var pipeGoos);
+        var branches = ValidPipes(pipeGoos, doc);
+
+        var pipes = new List<ARDB.Plumbing.Pipe>();
+        var fittings = new List<ARDB.FamilyInstance>();
+        var details = new List<string>();
+
+        UpdateDocument(doc, () =>
+        {
+            // Fixed order on every path: per slot drop, arm under Pipes, then elbow, tap under Fittings.
+            var previous = new FixtureSlot?[FixtureConnector.MaxConnectors];
+            for (int i = 0; i < previous.Length; i++)
+            {
+                Params.ReadTrackedElement(_Pipes_, doc, out ARDB.Plumbing.Pipe? drop);
+                Params.ReadTrackedElement(_Pipes_, doc, out ARDB.Plumbing.Pipe? arm);
+                Params.ReadTrackedElement(_Fittings_, doc, out ARDB.FamilyInstance? elbow);
+                Params.ReadTrackedElement(_Fittings_, doc, out ARDB.FamilyInstance? tap);
+                previous[i] = new FixtureSlot(drop, arm, elbow, tap);
+            }
+
+            // On an input error or an unexpected exception the previous elements are written back, as ReconstructElement does.
+            var next = previous.ToArray();
+            try
+            {
+                if (error is not null) throw new RuntimeException(error);
+
+                if (!hasFixture)
+                {
+                    // No fixture: every slot is cleared and tracking deletes what it held.
+                    next = new FixtureSlot?[FixtureConnector.MaxConnectors];
+                }
+                else
+                {
+                    var result = FixtureConnector.Connect(doc, fixture!, branches, pipeTypeId, armDiameter, maxDistance, previous);
+                    next = new FixtureSlot?[FixtureConnector.MaxConnectors];
+                    for (int i = 0; i < result.Slots.Count && i < next.Length; i++) next[i] = result.Slots[i];
+                    Report(fixture!, result, details);
+                }
+
+                ReleaseClearedDrops(previous, next);
+            }
+            finally
+            {
+                for (int i = 0; i < next.Length; i++)
+                {
+                    var slot = next[i];
+                    var drop = Alive(slot?.Drop);
+                    var arm = Alive(slot?.Arm);
+                    var elbow = Alive(slot?.Elbow);
+                    var tap = Alive(slot?.Tap);
+
+                    Params.WriteTrackedElement(_Pipes_, doc, drop!);
+                    Params.WriteTrackedElement(_Pipes_, doc, arm!);
+                    Params.WriteTrackedElement(_Fittings_, doc, elbow!);
+                    Params.WriteTrackedElement(_Fittings_, doc, tap!);
+
+                    foreach (var p in new[] { drop, arm }) if (p is not null) { writtenPipes.Add(p.Id); pipes.Add(p); }
+                    foreach (var f in new[] { elbow, tap }) if (f is not null) { writtenFittings.Add(f.Id); fittings.Add(f); }
+                }
+            }
+        });
+
+        DA.SetDataList(_Pipes_, pipes);
+        DA.SetDataList(_Fittings_, fittings);
+        DA.SetDataList(_Detail_, details);
+    }
+
+    /// <summary>Null when the inputs are usable; otherwise the message for the RuntimeException. Never throws.</summary>
+    string? InputError(IGH_DataAccess DA, ARDB.Document doc, bool hasFixture, RirTypes.Element? fixtureGoo, ARDB.FamilyInstance? fixture,
+        out ARDB.ElementId? pipeTypeId, out double? armDiameter, out double maxDistance)
+    {
+        pipeTypeId = null;
+        armDiameter = null;
+        maxDistance = DefaultMaxDistanceFeet;
+
+        if (hasFixture)
+        {
+            if (fixture is null || fixture.MEPModel?.ConnectorManager is null)
+                return $"Fixture '{fixtureGoo?.Nomen}' is not a family instance with MEP connectors.";
+            if (!fixture.Document.Equals(doc))
+                return "Fixture belongs to another document. Connect 'Document' to choose the target document.";
+        }
+
+        ARDB.Plumbing.PipeType? pipeType = null;
+        if (GhInputs.TryGet<RirTypes.ElementType>(this, DA, "Pipe Type", out var pipeTypeGoo))
+        {
+            pipeType = pipeTypeGoo.Value as ARDB.Plumbing.PipeType;
+            if (pipeType is null) return $"Pipe Type '{pipeTypeGoo.Nomen}' is not a pipe type.";
+            pipeTypeId = pipeType.Id;
+        }
+
+        // Diameter and Max Distance: Rhino model units -> feet.
+        if (GhInputs.TryGet(this, DA, "Diameter", out double d))
+        {
+            if (!(d > 0.0)) return "Diameter must be greater than zero.";
+            armDiameter = GeometryEncoder.ToInternalLength(d);
+            if (pipeType is not null && PipeFactory.CheckDiameter(pipeType, armDiameter.Value) is string warning)
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, warning);
+        }
+
+        // Default 2 m, expressed in model units like a value typed by the user, then back to feet.
+        var md = GhInputs.TryGet(this, DA, "Max Distance", out double m) ? m : GeometryDecoder.ToModelLength(DefaultMaxDistanceFeet);
+        if (!(md > 0.0)) return "Max Distance must be greater than zero.";
+        maxDistance = GeometryEncoder.ToInternalLength(md);
+        return null;
+    }
+
+    /// <summary>Counts connected and failed connectors and raises a warning per failure, prefixed with the fixture id.</summary>
+    void Report(ARDB.FamilyInstance fixture, FixtureResult result, List<string> details)
+    {
+        details.AddRange(result.Details);
+
+        // Connect puts fixture-level lines first, then one line per slot.
+        int lead = result.Details.Count - result.Slots.Count;
+        for (int i = 0; i < result.Details.Count; i++)
+        {
+            var line = result.Details[i];
+            if (i < lead)
+            {
+                if (result.Slots.Count == 0) failedCount++; // no piping connector at all
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Fixture {fixture.Id} · {line}");
+                continue;
+            }
+            if (line.Contains(": connected to pipe")) connectedCount++;
+            else if (line.EndsWith(": already connected")) AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, $"Fixture {fixture.Id} · {line}");
+            else
+            {
+                failedCount++;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Fixture {fixture.Id} · {line}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A slot whose drop is being dropped: delete the pipe fittings at the drop's fixture end first (a size
+    /// transition is not tracked, so RIR would leave it on the fixture when it deletes the drop).
+    /// </summary>
+    static void ReleaseClearedDrops(FixtureSlot?[] previous, FixtureSlot?[] next)
+    {
+        for (int i = 0; i < previous.Length; i++)
+        {
+            var old = Alive(previous[i]?.Drop);
+            if (old is null) continue;
+            if (Alive(next[i]?.Drop)?.Id == old.Id) continue;
+            FittingChain.DeleteAt(old, 0);
+        }
+    }
+
+    /// <summary>
+    /// After every position was written: pipes tracked by the previous solve that were not written back (their
+    /// fixture left the input, or an input became empty). RIR's tracking deletes only the pipe itself; delete the
+    /// untracked fittings at its start (a drop's transition) first. Fittings written this solve are never touched.
+    /// </summary>
+    void ReleaseDroppedDrops()
+    {
+        var doc = solvedDocument ?? (RirParams.Document.TryGetCurrentDocument(this, out var current) ? current.Value : null);
+        if (doc is null || !doc.IsValidObject) return;
+
+        try
+        {
+            var dropped = Params.TrackedElements<ARDB.Plumbing.Pipe>(_Pipes_, doc)
+                .Where(p => p is { IsValidObject: true } && !writtenPipes.Contains(p.Id)).ToList();
+            if (dropped.Count == 0) return;
+
+            UpdateDocument(doc, () =>
+            {
+                foreach (var pipe in dropped)
+                {
+                    if (!pipe.IsValidObject) continue;
+                    var ids = FittingChain.At(pipe, 0).Where(f => f.IsValidObject && !writtenFittings.Contains(f.Id)).Select(f => f.Id).ToList();
+                    if (ids.Count > 0) doc.Delete(ids);
+                }
+            });
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Fittings no longer used could not be released: {e.Message}");
+        }
+    }
+
+    /// <summary>Pipes of <paramref name="doc"/> in input order, each once; rejects are counted in one warning per kind.</summary>
+    List<ARDB.Plumbing.Pipe> ValidPipes(IReadOnlyList<RirTypes.Element> goos, ARDB.Document doc)
+    {
+        var r = MepCurveFilter.Filter<ARDB.Plumbing.Pipe>(goos.Select(g => g?.Value), doc);
+        if (r.Invalid > 0)
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"{r.Invalid} item{(r.Invalid == 1 ? " is" : "s are")} not a pipe and {(r.Invalid == 1 ? "was" : "were")} ignored.");
+        if (r.OtherDocument > 0)
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"{r.OtherDocument} pipe{(r.OtherDocument == 1 ? " belongs" : "s belong")} to another document and {(r.OtherDocument == 1 ? "was" : "were")} ignored. Connect 'Document' to choose the target document.");
+        return r.Valid;
+    }
+
+    static T? Alive<T>(T? element) where T : ARDB.Element => element is { IsValidObject: true } ? element : null;
+}

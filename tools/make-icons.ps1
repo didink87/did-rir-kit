@@ -146,4 +146,17 @@ New-Icon 'SteelAnchors' {
     $g.DrawRectangle((P $dark 1.2), 8, 4, 8, 3)
     $g.DrawLine((P $dark 2), (Pt 12 22), (Pt 17 22))
 }
+# FixtureConnection: horizontal branch pipe, a drop down to a sprinkler head, green joint marker
+New-Icon 'FixtureConnection' {
+    param($g)
+    $g.DrawLine((P $dark 7), (Pt 2 5), (Pt 22 5))
+    $g.DrawLine((P '#9DB7D1' 4), (Pt 2 5), (Pt 22 5))
+    $g.DrawLine((P $dark 5), (Pt 12 5), (Pt 12 16))
+    $g.DrawLine((P '#9DB7D1' 2.4), (Pt 12 6), (Pt 12 16))
+    $g.FillEllipse((B $green), 9, 2, 6, 6)
+    $g.DrawEllipse((P $dark 1.2), 9, 2, 6, 6)
+    $g.FillPolygon((B $red), [System.Drawing.PointF[]]@((Pt 8 17), (Pt 16 17), (Pt 12 21)))
+    $g.DrawPolygon((P $dark 1.2), [System.Drawing.PointF[]]@((Pt 8 17), (Pt 16 17), (Pt 12 21)))
+    $g.DrawLine((P $blue 1.6), (Pt 6 22), (Pt 18 22))
+}
 Get-ChildItem $out -Filter *.png | ForEach-Object { "$($_.Name) $($_.Length)" }
