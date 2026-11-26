@@ -4,6 +4,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
 using Autodesk.Revit.DB.Structure;
+using DID.RirKit.Core;
 using DID.RirKit.Revit;
 using static DID.RirKit.LiveTests.Fixtures;
 
@@ -18,13 +19,14 @@ public static class FixtureConnectorTests
 {
     private const double MmPerFoot = 304.8;
     private const string SprinklerType = "Baja Sch 40 - Sprinkler (ulir)";
+    private const string TapFolder = @"D:\Library\Revit\Families\MEP Plumbing Kebakaran\OOTB Revit 2026\Pipe\Fittings\Generic";
     private const string LavatoryFolder = @"D:\Library\Revit\Families\MEP Plumbing Kebakaran\OOTB Revit 2026\Plumbing";
     private static readonly double MaxDistance = 2000 / MmPerFoot;
 
     [LiveTest]
     public static void Fixture_Sprinkler_ConnectsWithTap(Document doc)
     {
-        var branch = SprinklerBranch(doc, PipeTypeNamed(doc, SprinklerType));
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
         var (a, b) = Ends(branch);
         var head = Sprinkler(doc, 2000, 600, 2700);
 
@@ -43,7 +45,7 @@ public static class FixtureConnectorTests
     [LiveTest]
     public static void Fixture_Rerun_KeepsIds(Document doc)
     {
-        var branch = SprinklerBranch(doc, PipeTypeNamed(doc, SprinklerType));
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
         var head = Sprinkler(doc, 2000, 600, 2700);
         var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
         var r2 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, r1.Slots.ToArray());
@@ -57,9 +59,43 @@ public static class FixtureConnectorTests
     }
 
     [LiveTest]
+    public static void Fixture_HeadMoved_RerunReroutes(Document doc)
+    {
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
+        var (a, b) = Ends(branch);
+        var head = Sprinkler(doc, 2000, 600, 2700);
+        int pipes0 = PipeCount(doc);
+        var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var s1 = r1.Slots[0];
+        AssertTrue(s1.Tap is not null, $"first run did not connect: {Text(r1)}");
+
+        ElementTransformUtils.MoveElement(doc, head.Id, Mm(300, 0, 0));
+        doc.Regenerate();
+        var moved = HeadConnector(head).Origin;
+        AssertTrue(moved.IsAlmostEqualTo(Mm(2300, 600, 2700), 1 / MmPerFoot), $"head did not move: {moved}");
+
+        var r2 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, r1.Slots.ToArray());
+        var s2 = r2.Slots[0];
+        AssertTrue(s2.Drop?.Id == s1.Drop?.Id && s2.Arm?.Id == s1.Arm?.Id, $"pipe ids changed: {s1} -> {s2}; {Text(r2)}");
+        AssertTrue(s2.Tap is not null && s2.Elbow is not null, $"rerun did not reconnect: {Text(r2)}");
+        AssertTrue(HeadConnector(head).IsConnected, "sprinkler connector is not connected after the move");
+        var start = ((LocationCurve)s2.Drop!.Location).Curve.GetEndPoint(0);
+        AssertTrue(start.IsAlmostEqualTo(moved, 1 / MmPerFoot), $"drop starts at {start}, head at {moved}");
+        var tapOnBranch = s2.Tap!.MEPModel.ConnectorManager.Connectors.Cast<Connector>()
+            .Any(c => c.IsConnected && c.AllRefs.Cast<Connector>().Any(r => r.Owner.Id == branch.Id));
+        AssertTrue(tapOnBranch, "tap is not on the branch");
+        var armEnd = ((LocationCurve)s2.Arm!.Location).Curve;
+        AssertTrue(Math.Abs(armEnd.GetEndPoint(0).X - moved.X) < 1 / MmPerFoot, "arm did not follow the head in X");
+        AssertTrue(branch.IsValidObject, "branch was deleted");
+        var (a2, b2) = Ends(branch);
+        AssertTrue(a.IsAlmostEqualTo(a2, 1e-6) && b.IsAlmostEqualTo(b2, 1e-6), "branch endpoints changed");
+        AssertTrue(PipeCount(doc) == pipes0 + 2, $"pipes {pipes0} -> {PipeCount(doc)}, expected + drop + arm");
+    }
+
+    [LiveTest]
     public static void Fixture_DirectlyBelow_StraightNoElbow(Document doc)
     {
-        var branch = SprinklerBranch(doc, PipeTypeNamed(doc, SprinklerType));
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
         var head = Sprinkler(doc, 2000, 0, 2700);
         var r = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
 
@@ -99,7 +135,7 @@ public static class FixtureConnectorTests
     [LiveTest]
     public static void Fixture_AlreadyConnected_NoDuplicates(Document doc)
     {
-        var branch = SprinklerBranch(doc, PipeTypeNamed(doc, SprinklerType));
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
         var head = Sprinkler(doc, 2000, 600, 2700);
         var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
         AssertTrue(r1.Slots[0].Tap is not null, $"first run did not connect: {Text(r1)}");
@@ -116,7 +152,7 @@ public static class FixtureConnectorTests
     public static void Fixture_NoTapRule_FailsWithDetail(Document doc)
     {
         // A duplicate of the sprinkler pipe type with every Junction rule removed: no tap family.
-        var type = (PipeType)PipeTypeNamed(doc, SprinklerType).Duplicate("DID Test No Tap");
+        var type = (PipeType)BaseSprinklerType(doc).Duplicate("DID Test No Tap");
         var manager = type.RoutingPreferenceManager;
         for (int i = manager.GetNumberOfRules(RoutingPreferenceRuleGroupType.Junctions) - 1; i >= 0; i--)
             manager.RemoveRule(RoutingPreferenceRuleGroupType.Junctions, i);
@@ -131,9 +167,52 @@ public static class FixtureConnectorTests
         AssertTrue(PipeCount(doc) == pipes && !HeadConnector(head).IsConnected && r.Slots[0].Drop is null, "something was created");
     }
 
+    private static PipeType BaseSprinklerType(Document doc) =>
+        new FilteredElementCollector(doc).OfClass(typeof(PipeType)).Cast<PipeType>().FirstOrDefault(t => t.Name == SprinklerType)
+        ?? PipeTypeNamed(doc, "Default");
+
+    /// <summary>
+    /// A duplicate of the sprinkler pipe type with a threaded tap rule in its Junctions (added when missing; the
+    /// family is loaded when absent), so the tests do not depend on the user's routing preferences.
+    /// </summary>
+    private static PipeType SprinklerTapType(Document doc)
+    {
+        var type = (PipeType)BaseSprinklerType(doc).Duplicate("DID Test Sprinkler Tap");
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Junctions;
+        // Drop any inherited tap rule (repit may carry an unsaved one), so the rule below is always ours.
+        for (int i = manager.GetNumberOfRules(group) - 1; i >= 0; i--)
+            if (doc.GetElement(manager.GetRule(group, i).MEPPartId) is FamilySymbol old &&
+                (PartType)(old.Family.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)?.AsInteger() ?? 0)
+                    is PartType.TapPerpendicular or PartType.TapAdjustable or PartType.SpudPerpendicular or PartType.SpudAdjustable)
+                manager.RemoveRule(group, i);
+        AssertTrue(RoutingPreflight.Check(type, JointKind.Tap) is not null, "fixture: tap rules were not removed");
+        var symbol = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
+            .FirstOrDefault(s => s.FamilyName is "Branch Connection - Threaded - Generic" or "M_Branch Connection - Threaded - Generic");
+        if (symbol is null)
+        {
+            var path = Path.Combine(TapFolder, "M_Branch Connection - Threaded - Generic.rfa");
+            AssertTrue(doc.LoadFamily(path, out var family), "fixture: LoadFamily failed for " + path);
+            symbol = (FamilySymbol)doc.GetElement(family.GetFamilySymbolIds().First());
+        }
+        manager.AddRule(group, new RoutingPreferenceRule(symbol.Id, "Tap"), manager.GetNumberOfRules(group));
+        doc.Regenerate(); // without it NewTakeoffFitting fails ("Failed to insert takeoff", spike item 3)
+        AssertTrue(RoutingPreflight.Check(type, JointKind.Tap) is null, "fixture: tap rule not recognised");
+        return type;
+    }
+
+    /// <summary>Piping system type 'Sprinkler', or a duplicate of a Fire Protection Wet one named so.</summary>
+    private static PipingSystemType SprinklerSystem(Document doc)
+    {
+        var all = new FilteredElementCollector(doc).OfClass(typeof(PipingSystemType)).Cast<PipingSystemType>().ToList();
+        return all.FirstOrDefault(t => t.Name == "Sprinkler")
+            ?? (PipingSystemType)(all.FirstOrDefault(t => t.SystemClassification == MEPSystemClassification.FireProtectWet)
+                ?? throw new LiveAssertException("fixture: no Fire Protection Wet system type")).Duplicate("Sprinkler");
+    }
+
     private static Pipe SprinklerBranch(Document doc, PipeType type)
     {
-        var pipe = PipeFactory.Create(doc, new PipeSpec(SystemNamed(doc, "Sprinkler").Id, type.Id, LevelAtZero(doc).Id,
+        var pipe = PipeFactory.Create(doc, new PipeSpec(SprinklerSystem(doc).Id, type.Id, LevelAtZero(doc).Id,
             Mm(0, 0, 3000), Mm(4000, 0, 3000), 100 / MmPerFoot));
         doc.Regenerate();
         return pipe;
