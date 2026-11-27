@@ -152,8 +152,14 @@ public class AddFixtureConnection : ElementTrackerComponent
     readonly HashSet<ARDB.ElementId> writtenFittings = new();
     ARDB.Document? solvedDocument;
 
+    // Next stream position per document: each iteration owns 2 × MaxConnectors positions in each output.
+    readonly List<(ARDB.Document Document, int Next)> streamPositions = new();
+    bool trackingMismatchReported;
+
     protected override void BeforeSolveInstance()
     {
+        streamPositions.Clear();
+        trackingMismatchReported = false;
         connectedCount = 0;
         failedCount = 0;
         writtenPipes.Clear();
@@ -192,21 +198,24 @@ public class AddFixtureConnection : ElementTrackerComponent
 
         UpdateDocument(doc, () =>
         {
-            // Fixed order on every path: per slot drop, arm under Pipes, then elbow, tap under Fittings.
+            // RIR's element stream has one cursor per output: Read moves to the next position and the Write after
+            // it stores at that same position (ElementStream.Read / ElementEnumerator.Current in RhinoInside.Revit 1.35).
+            // So positions are read and written strictly in pairs (see WriteSlots). Connect needs every previous
+            // element first, so they are looked up beforehand by their stored stream index.
+            // Layout per iteration, per output: slot i owns positions base + 2i (drop / elbow) and base + 2i + 1 (arm / tap).
+            int baseIndex = NextBase(doc);
+            var previousPipes = Peek<ARDB.Plumbing.Pipe>(_Pipes_, doc, baseIndex);
+            var previousFittings = Peek<ARDB.FamilyInstance>(_Fittings_, doc, baseIndex);
             var previous = new FixtureSlot?[FixtureConnector.MaxConnectors];
             for (int i = 0; i < previous.Length; i++)
-            {
-                Params.ReadTrackedElement(_Pipes_, doc, out ARDB.Plumbing.Pipe? drop);
-                Params.ReadTrackedElement(_Pipes_, doc, out ARDB.Plumbing.Pipe? arm);
-                Params.ReadTrackedElement(_Fittings_, doc, out ARDB.FamilyInstance? elbow);
-                Params.ReadTrackedElement(_Fittings_, doc, out ARDB.FamilyInstance? tap);
-                previous[i] = new FixtureSlot(drop, arm, elbow, tap);
-            }
+                previous[i] = new FixtureSlot(previousPipes[2 * i], previousPipes[2 * i + 1], previousFittings[2 * i], previousFittings[2 * i + 1]);
 
             // On an input error or an unexpected exception the previous elements are written back, as ReconstructElement does.
             var next = previous.ToArray();
             try
             {
+                if (!TrackedIndex.IsAvailable)
+                    throw new RuntimeException("This Rhino.Inside.Revit build is not supported by Add Fixture Connection (tracked element index not found). Elements are left unchanged.");
                 if (error is not null) throw new RuntimeException(error);
 
                 if (!hasFixture)
@@ -226,28 +235,83 @@ public class AddFixtureConnection : ElementTrackerComponent
             }
             finally
             {
-                for (int i = 0; i < next.Length; i++)
-                {
-                    var slot = next[i];
-                    var drop = Alive(slot?.Drop);
-                    var arm = Alive(slot?.Arm);
-                    var elbow = Alive(slot?.Elbow);
-                    var tap = Alive(slot?.Tap);
-
-                    Params.WriteTrackedElement(_Pipes_, doc, drop!);
-                    Params.WriteTrackedElement(_Pipes_, doc, arm!);
-                    Params.WriteTrackedElement(_Fittings_, doc, elbow!);
-                    Params.WriteTrackedElement(_Fittings_, doc, tap!);
-
-                    foreach (var p in new[] { drop, arm }) if (p is not null) { writtenPipes.Add(p.Id); pipes.Add(p); }
-                    foreach (var f in new[] { elbow, tap }) if (f is not null) { writtenFittings.Add(f.Id); fittings.Add(f); }
-                }
+                WriteSlots(doc, previous, next, pipes, fittings);
             }
         });
 
         DA.SetDataList(_Pipes_, pipes);
         DA.SetDataList(_Fittings_, fittings);
         DA.SetDataList(_Detail_, details);
+    }
+
+    const int PositionsPerIteration = 2 * FixtureConnector.MaxConnectors;
+
+    /// <summary>First stream position of this iteration in <paramref name="doc"/>; reserves the iteration's positions.</summary>
+    int NextBase(ARDB.Document doc)
+    {
+        for (int i = 0; i < streamPositions.Count; i++)
+        {
+            if (!streamPositions[i].Document.Equals(doc)) continue;
+            var current = streamPositions[i].Next;
+            streamPositions[i] = (doc, current + PositionsPerIteration);
+            return current;
+        }
+        streamPositions.Add((doc, PositionsPerIteration));
+        return 0;
+    }
+
+    /// <summary>
+    /// The elements the previous solve wrote at positions <paramref name="baseIndex"/> .. + PositionsPerIteration - 1
+    /// of output <paramref name="name"/>, by their stored stream index. Empty slots are null. Nothing is read from
+    /// the stream, so its cursor does not move.
+    /// </summary>
+    T?[] Peek<T>(string name, ARDB.Document doc, int baseIndex) where T : ARDB.Element
+    {
+        var result = new T?[PositionsPerIteration];
+        foreach (var element in Params.TrackedElements<T>(name, doc))
+        {
+            if (element is not { IsValidObject: true } || !TrackedIndex.TryGet(element, out var index)) continue;
+            var offset = index - baseIndex;
+            if (offset >= 0 && offset < result.Length) result[offset] = element;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// One Read then one Write per position, in position order, for both outputs. When the tracked index is not
+    /// available every position is written back with what Read returned, so nothing is deleted.
+    /// </summary>
+    void WriteSlots(ARDB.Document doc, FixtureSlot?[] previous, FixtureSlot?[] next,
+        List<ARDB.Plumbing.Pipe> pipes, List<ARDB.FamilyInstance> fittings)
+    {
+        bool keep = !TrackedIndex.IsAvailable;
+        for (int i = 0; i < next.Length; i++)
+        {
+            var slot = next[i];
+            var prev = previous[i];
+            var drop = Pair(_Pipes_, doc, prev?.Drop, Alive(slot?.Drop), keep);
+            var arm = Pair(_Pipes_, doc, prev?.Arm, Alive(slot?.Arm), keep);
+            var elbow = Pair(_Fittings_, doc, prev?.Elbow, Alive(slot?.Elbow), keep);
+            var tap = Pair(_Fittings_, doc, prev?.Tap, Alive(slot?.Tap), keep);
+
+            foreach (var p in new[] { drop, arm }) if (p is not null) { writtenPipes.Add(p.Id); pipes.Add(p); }
+            foreach (var f in new[] { elbow, tap }) if (f is not null) { writtenFittings.Add(f.Id); fittings.Add(f); }
+        }
+    }
+
+    /// <summary>Reads the next position of <paramref name="name"/>, then writes <paramref name="value"/> at that same position.</summary>
+    T? Pair<T>(string name, ARDB.Document doc, T? peeked, T? value, bool keep) where T : ARDB.Element
+    {
+        Params.ReadTrackedElement(name, doc, out T? read);
+        if (keep) value = Alive(read);
+        else if (!Equals(read?.Id, Alive(peeked)?.Id) && !trackingMismatchReported)
+        {
+            // Diagnostic only: the index lookup and the stream disagree about this position.
+            trackingMismatchReported = true;
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"Tracked {name} position does not match its stored index (read {read?.Id}, expected {peeked?.Id}).");
+        }
+        Params.WriteTrackedElement(name, doc, value!);
+        return value;
     }
 
     /// <summary>Null when the inputs are usable; otherwise the message for the RuntimeException. Never throws.</summary>
