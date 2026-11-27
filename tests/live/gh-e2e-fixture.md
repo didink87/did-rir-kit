@@ -73,3 +73,31 @@ that was not written back. The solve after that finds free connectors and builds
 Elbow `M_Elbow - Generic`; Junctions `M_Tee - Generic` plus the tap `Branch Connection - Threaded - Generic` (771141),
 added with Regenerate after AddRule; Cross `M_Cross - Generic`; Transition `M_Transition - Generic`; Union
 `M_Coupling - Generic`; Cap `M_Cap - Generic`; PreferredJunctionType `Tee`.
+
+## Re-run on c70faab (2026-11-27)
+
+Build: HEAD c70faab: the B1 fix (712bb02, read and write tracked positions in pairs; previous slots looked up by their stored
+index through `TrackedIndex`) plus c70faab (the index map is built once per solve). `DID.RirKit.gha` 2026-11-27 09:22:18
+(commit 09:21:49); Revit restarted. On load, `TrackedIndex.IsAvailable` = True.
+Fresh empty `Project1` (unsaved). The setup was made again through the Revit MCP with the same recipe as N2 and got the
+same ids: system type `Sprinkler` 3076595, pipe type `Baja Sch 40 - Sprinkler (ulir)` 3076596 (tap rule 771141 plus
+Regenerate), head type 2188818. A new in-memory GH document was built with the same graph and geometry as the first run.
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| 0 loaded | PASS | `FixCon`, RI Tools / MEP, icon present, `LoadingExceptions` = 0. |
+| 1 branches | PASS | `2 pipes`, 3076610 / 3076613, D 50 mm. The only Warning is the size table one (50.8 mm). |
+| 2 heads | PASS | 6 heads, 3076616…3076621. |
+| 3 connect | PASS | `6 connected / 0 failed`, no Warning or Remark on FixCon. Pipes 3076622, 625, 636, 639, 648, 651, 660, 663, 673, 676, 685, 688. Fittings 3076631, 628, 644, 642, 656, 654, 666, 670, 679, 683, 691, 695 (6 `M_Elbow - Generic`, 6 `Branch Connection - Threaded - Generic`). 0 open ends on the drops, arms and fittings; every head connector `IsConnected`. Branches unchanged. Drops and arms are in their branch's system (`Sprinkler 1` / `Sprinkler 2`, the only 2 systems). Revit warnings: only the 3 duplicate Type Mark warnings that were already there. |
+| 5 re-solve unchanged | PASS | 3 unchanged solves in a row (solves #2, #3, #4): each time `6 connected / 0 failed`. Revit pipes = the 14 ids above, fittings = the 12 ids above, identical in all 3. FixCon outputs identical. Every Detail line `· Tap kept, Elbow kept` / `· Elbow kept, Tap kept`. No Warning on FixCon. |
+| 4 move one head | PASS | Head 2 (3076617) moved to (350,80,270) cm. Solve #5: `6 connected / 0 failed`. Head 2 keeps its drop 3076636 (now (3500,800,2700)-(3500,800,2985.7) mm) and its arm 3076639 (now (3500,785.7,3000)-(3500,50.4,3000)). Only its elbow and tap were rebuilt (3076644 → 3076699, 3076642 → 3076697; the old ones deleted). Detail for head 2 is `Tap, Elbow`; the other 5 heads are `kept`, with all their pipe and fitting ids unchanged. Head 2 is connected to drop 3076636. Then 2 more unchanged solves (#6, #7): same 14 pipe ids and same 12 fitting ids (3076628, 631, 654, 656, 666, 670, 679, 683, 691, 695, 697, 699), 6/6 `kept`, no Warning. |
+| tracked mismatch | PASS | The Warning "Tracked … position does not match its stored index" never appeared on FixCon, in any of the 9 solves. |
+| 6 Tab-select | PASS (by code) | Connector walk after the move: each branch reaches 16 elements (7 pipes, 6 fittings, 3 heads) in one system (`Sprinkler 1` / `Sprinkler 2`). `PipingNetwork` = 16, terminals = 3 each. |
+| 7 cleanup | PASS | `Fixture` disconnected, one solve: Warning "Input parameter Fixture failed to collect data", `0 connected / 0 failed`. Pipes 14 → 2 (branches unchanged), fittings 12 → 0, no orphan fitting. The 6 heads stay at their positions with free connectors. Curve and Location inputs then emptied: 0 pipes, 0 fittings, 0 sprinklers, 0 systems. GH document disposed, Rhino document has 0 objects. Nothing saved (`PathName` empty). |
+
+AddCapOpenEnds: not used in this graph. Neither `AddFixtureConnection`, `TrackedIndex` nor `FixtureConnector` refers to it.
+The read-then-write cursor note from `gh-e2e.md` therefore does not apply here. The fixed FixCon does its own paired
+Read/Write, and the result above shows it working.
+
+Verdict of the re-run: B1 is fixed. Items 0 to 7 all pass. N1 (joint order in Detail) is unchanged and cosmetic.
+The setup types remain in the unsaved `Project1`.
