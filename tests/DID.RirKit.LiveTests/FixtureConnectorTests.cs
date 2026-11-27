@@ -259,7 +259,10 @@ public static class FixtureConnectorTests
         var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
         var s1 = r1.Slots[0];
         AssertTrue(s1.Drop is not null && s1.Tap is not null, $"not connected: {Text(r1)}");
-        AssertNear(25, s1.Drop!.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() * MmPerFoot, 0.01, "drop diameter mm");
+        // The smallest size of the type at or above 25 mm (25.4 mm in the imperial Sch 40 table).
+        var fitted = PipeFactory.FitDiameter(type, 12.7 / MmPerFoot) * MmPerFoot;
+        AssertTrue(fitted >= 25 - 0.01, $"fitted size {fitted} mm");
+        AssertNear(fitted, s1.Drop!.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() * MmPerFoot, 0.01, "drop diameter mm");
         var transition = HeadFitting(head) ?? throw new LiveAssertException($"no transition at the head; {Text(r1)}");
         AssertTrue(FittingCount(doc) == fittings0 + 3, $"fittings +{FittingCount(doc) - fittings0}, expected elbow + tap + transition");
 
