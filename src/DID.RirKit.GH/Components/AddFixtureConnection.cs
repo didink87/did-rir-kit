@@ -159,6 +159,7 @@ public class AddFixtureConnection : ElementTrackerComponent
     protected override void BeforeSolveInstance()
     {
         streamPositions.Clear();
+        indexMaps.Clear();
         trackingMismatchReported = false;
         connectedCount = 0;
         failedCount = 0;
@@ -173,6 +174,7 @@ public class AddFixtureConnection : ElementTrackerComponent
         // Before base: the tracking streams and the transaction chain are still open here, and this also runs
         // when no iteration did (a wired Fixture or Pipes input with no data is never optional in RIR's ZUI).
         ReleaseDroppedDrops();
+        indexMaps.Clear();
         base.AfterSolveInstance();
         Message = $"{connectedCount} connected / {failedCount} failed";
     }
@@ -263,18 +265,31 @@ public class AddFixtureConnection : ElementTrackerComponent
     /// <summary>
     /// The elements the previous solve wrote at positions <paramref name="baseIndex"/> .. + PositionsPerIteration - 1
     /// of output <paramref name="name"/>, by their stored stream index. Empty slots are null. Nothing is read from
-    /// the stream, so its cursor does not move.
+    /// the stream, so its cursor does not move. The index map is built once per document and output per solve.
     /// </summary>
     T?[] Peek<T>(string name, ARDB.Document doc, int baseIndex) where T : ARDB.Element
     {
+        var map = IndexMap<T>(name, doc);
         var result = new T?[PositionsPerIteration];
-        foreach (var element in Params.TrackedElements<T>(name, doc))
-        {
-            if (element is not { IsValidObject: true } || !TrackedIndex.TryGet(element, out var index)) continue;
-            var offset = index - baseIndex;
-            if (offset >= 0 && offset < result.Length) result[offset] = element;
-        }
+        for (int offset = 0; offset < result.Length; offset++)
+            if (map.TryGetValue(baseIndex + offset, out var element)) result[offset] = Alive(element as T);
         return result;
+    }
+
+    // Stored stream index → element, per document and output, built on first use in a solve. Elements are taken
+    // as the stream opened them (the previous solve's layout); validity is checked when a slot is sliced out.
+    readonly List<(ARDB.Document Document, string Name, Dictionary<int, ARDB.Element> Map)> indexMaps = new();
+
+    Dictionary<int, ARDB.Element> IndexMap<T>(string name, ARDB.Document doc) where T : ARDB.Element
+    {
+        foreach (var entry in indexMaps)
+            if (entry.Name == name && entry.Document.Equals(doc)) return entry.Map;
+
+        var map = new Dictionary<int, ARDB.Element>();
+        foreach (var element in Params.TrackedElements<T>(name, doc))
+            if (element is { IsValidObject: true } && TrackedIndex.TryGet(element, out var index)) map[index] = element;
+        indexMaps.Add((doc, name, map));
+        return map;
     }
 
     /// <summary>
