@@ -262,6 +262,11 @@ public class AddFixtureConnection : ElementTrackerComponent
         {
             if (fixture is null || fixture.MEPModel?.ConnectorManager is null)
                 return $"Fixture '{fixtureGoo?.Nomen}' is not a family instance with MEP connectors.";
+            // A fitting is not a fixture: the release code walks fitting chains from the drop's start, and from a
+            // fitting it would reach and delete the user's own fittings.
+            if (fixture.MEPModel is ARDB.Mechanical.MechanicalFitting ||
+                fixture.Category?.BuiltInCategory is ARDB.BuiltInCategory.OST_PipeFitting or ARDB.BuiltInCategory.OST_DuctFitting)
+                return $"Fixture '{fixtureGoo?.Nomen}' is a pipe or duct fitting. Connect a fixture (sprinkler, plumbing fixture, equipment), not a fitting.";
             if (!fixture.Document.Equals(doc))
                 return "Fixture belongs to another document. Connect 'Document' to choose the target document.";
         }
