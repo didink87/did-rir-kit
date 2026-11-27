@@ -227,7 +227,10 @@ public class AddFixtureConnection : ElementTrackerComponent
                 }
                 else
                 {
-                    var result = FixtureConnector.Connect(doc, fixture!, branches, pipeTypeId, armDiameter, maxDistance, previous);
+                    // Every pipe this component tracked in the previous solve, at any position: a connector joined to
+                    // one of them that is not this slot's drop is ours (the list was reordered), not foreign.
+                    var owned = new HashSet<ARDB.ElementId>(IndexMap<ARDB.Plumbing.Pipe>(_Pipes_, doc).Values.Where(e => e.IsValidObject).Select(e => e.Id));
+                    var result = FixtureConnector.Connect(doc, fixture!, branches, pipeTypeId, armDiameter, maxDistance, previous, owned);
                     next = new FixtureSlot?[FixtureConnector.MaxConnectors];
                     for (int i = 0; i < result.Slots.Count && i < next.Length; i++) next[i] = result.Slots[i];
                     Report(fixture!, result, details);

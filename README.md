@@ -239,7 +239,10 @@ Ends connected to another element are left alone. The cap family comes from the 
 
 - **Prerequisite:** the pipe type of the branch needs a tap rule. Add a *Branch Connection* (tap) family to *Junctions* in the type's Routing Preferences (for example `Branch Connection - Threaded - Generic`). Without it the Detail line says `pipe type '...' has no tap: add a Branch Connection/tap family to Junctions in Routing Preferences`. The kit never edits the user's pipe type.
 - Each piping connector (at most 4 per fixture, ordered by connector id) gets a drop along its own direction, an armover and a 90 degree tap on the nearest branch of the same system classification (a sprinkler goes to a `Sprinkler` pipe, a cold water connector to a cold water pipe). A drop straight under the branch gets no armover and no elbow.
-- If the armover size differs from the connector size the drop is joined with a transition fitting.
+- The drop takes the connector size. When the pipe type has no segment size equal to it, the drop takes the next larger size of the type and a transition fitting joins it to the fixture. A `Diameter` different from the connector size is handled at the knee elbow (drop and armover of different sizes).
+- A head that is neither on the branch axis (within about 1.5 mm) nor at least one branch diameter off it has no room for an elbow and a tap. That branch is skipped with the reason `armover is shorter than the branch diameter, too short for an elbow and a tap`; move the head onto the axis or further off.
+- `Max Distance` limits the armover only. The drop along the connector direction is not limited, so when nothing nearer qualifies a branch far along that direction (for example on the floor above an upright head) can be chosen.
+- Reordering the `Fixture` list or removing a head from the middle is handled in one solve: a connector joined to a run this component made for another list position is not "already connected"; that run is deleted and the connector is routed again. A head removed from the list ends up disconnected and its pipes are reused or deleted.
 - The new pipes join the branch's piping system after the transaction commits.
 - Recomputing keeps ElementIds. Moving a head moves its own drop and arm and rebuilds only its elbow and tap.
 

@@ -167,6 +167,146 @@ public static class FixtureConnectorTests
         AssertTrue(PipeCount(doc) == pipes && !HeadConnector(head).IsConnected && r.Slots[0].Drop is null, "something was created");
     }
 
+    [LiveTest]
+    public static void Fixture_OwnedDropFromOtherSlot_Reroutes(Document doc)
+    {
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
+        var h1 = Sprinkler(doc, 1000, 600, 2700);
+        var h2 = Sprinkler(doc, 3000, 600, 2700);
+        var r1 = FixtureConnector.Connect(doc, h1, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var r2 = FixtureConnector.Connect(doc, h2, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        AssertTrue(r1.Slots[0].Tap is not null && r2.Slots[0].Tap is not null, $"first run: {Text(r1)} / {Text(r2)}");
+        int pipes = PipeCount(doc), fittings = FittingCount(doc);
+        var owned = Owned(r1, r2);
+
+        // The fixture list was swapped: each head now gets the other head's previous slot.
+        var a = FixtureConnector.Connect(doc, h1, new[] { branch }, null, null, MaxDistance, r2.Slots.ToArray(), owned);
+        var b = FixtureConnector.Connect(doc, h2, new[] { branch }, null, null, MaxDistance, r1.Slots.ToArray(), owned);
+
+        AssertTrue(!a.Details.Concat(b.Details).Any(d => d.Contains("already connected")), $"false already connected: {Text(a)} / {Text(b)}");
+        AssertTrue(a.Slots[0].Drop?.Id == r2.Slots[0].Drop?.Id && a.Slots[0].Arm?.Id == r2.Slots[0].Arm?.Id,
+            $"h1 did not reuse its previous slot's pipes: {a.Slots[0]}; {Text(a)}");
+        foreach (var (head, r) in new[] { (h1, a), (h2, b) })
+        {
+            var s = r.Slots[0];
+            AssertTrue(s.Drop is { IsValidObject: true } && s.Arm is { IsValidObject: true } && s.Elbow is { IsValidObject: true } && s.Tap is { IsValidObject: true },
+                $"head {head.Id} slot {s}; {Text(r)}");
+            AssertTrue(HeadConnector(head).IsConnected, $"head {head.Id} is not connected");
+            var start = ((LocationCurve)s.Drop!.Location).Curve.GetEndPoint(0);
+            AssertTrue(start.IsAlmostEqualTo(HeadConnector(head).Origin, 1 / MmPerFoot), $"head {head.Id}: its drop starts at {start}");
+            AssertTrue(HeadConnector(head).AllRefs.Cast<Connector>().Any(c => c.Owner.Id == s.Drop.Id), $"head {head.Id} is joined to another drop");
+        }
+        AssertTrue(PipeCount(doc) == pipes && FittingCount(doc) == fittings,
+            $"pipes {pipes}->{PipeCount(doc)}, fittings {fittings}->{FittingCount(doc)}");
+    }
+
+    [LiveTest]
+    public static void Fixture_OwnedDrop_RemovedMiddleHeadEndsDisconnected(Document doc)
+    {
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
+        var ha = Sprinkler(doc, 800, 600, 2700);
+        var hb = Sprinkler(doc, 2000, 600, 2700);
+        var hc = Sprinkler(doc, 3200, 600, 2700);
+        int pipes0 = PipeCount(doc), fittings0 = FittingCount(doc);
+        var ra = FixtureConnector.Connect(doc, ha, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var rb = FixtureConnector.Connect(doc, hb, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var rc = FixtureConnector.Connect(doc, hc, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var owned = Owned(ra, rb, rc);
+
+        // [A, B, C] -> [A, C]: C gets B's slot; C's old position is no longer written (tracking deletes it).
+        var a = FixtureConnector.Connect(doc, ha, new[] { branch }, null, null, MaxDistance, ra.Slots.ToArray(), owned);
+        var c = FixtureConnector.Connect(doc, hc, new[] { branch }, null, null, MaxDistance, rb.Slots.ToArray(), owned);
+        foreach (var e in new Element?[] { rc.Slots[0].Drop, rc.Slots[0].Arm, rc.Slots[0].Elbow, rc.Slots[0].Tap })
+            if (e is { IsValidObject: true }) doc.Delete(e.Id);
+        doc.Regenerate();
+
+        AssertTrue(a.Slots[0].Tap is not null && c.Slots[0].Tap is not null && !c.Details.Any(d => d.Contains("already connected")), $"A: {Text(a)}; C: {Text(c)}");
+        AssertTrue(HeadConnector(ha).IsConnected && HeadConnector(hc).IsConnected, "A or C is not connected");
+        AssertTrue(!HeadConnector(hb).IsConnected, "removed head B is still connected");
+        AssertTrue(PipeCount(doc) == pipes0 + 4 && FittingCount(doc) == fittings0 + 4,
+            $"pipes +{PipeCount(doc) - pipes0}, fittings +{FittingCount(doc) - fittings0}, expected +4/+4");
+    }
+
+    [LiveTest]
+    public static void Fixture_ArmDiameter25_RerunKeepsIds(Document doc)
+    {
+        var branch = SprinklerBranch(doc, SprinklerTapType(doc));
+        var head = Sprinkler(doc, 2000, 600, 2700);
+        var arm = 25 / MmPerFoot;
+        var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, arm, MaxDistance, Array.Empty<FixtureSlot?>());
+        var s1 = r1.Slots[0];
+        AssertTrue(s1.Drop is not null && s1.Arm is not null && s1.Elbow is not null && s1.Tap is not null, $"slot {s1}; {Text(r1)}");
+        AssertNear(12.7, s1.Drop!.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() * MmPerFoot, 0.01, "drop diameter mm");
+        AssertNear(25, s1.Arm!.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() * MmPerFoot, 0.01, "arm diameter mm");
+        int pipes = PipeCount(doc), fittings = FittingCount(doc);
+
+        var r2 = FixtureConnector.Connect(doc, head, new[] { branch }, null, arm, MaxDistance, r1.Slots.ToArray());
+        var s2 = r2.Slots[0];
+        AssertTrue(s2.Drop?.Id == s1.Drop?.Id && s2.Arm?.Id == s1.Arm?.Id && s2.Elbow?.Id == s1.Elbow?.Id && s2.Tap?.Id == s1.Tap?.Id,
+            $"ids changed: {s1} -> {s2}; {Text(r2)}");
+        AssertTrue(PipeCount(doc) == pipes && FittingCount(doc) == fittings, $"pipes {pipes}->{PipeCount(doc)}, fittings {fittings}->{FittingCount(doc)}");
+        AssertTrue(HeadConnector(head).IsConnected, "sprinkler connector is not connected after rerun");
+    }
+
+    [LiveTest]
+    public static void Fixture_ConnectorSizeMissing_TransitionRerunKeepsIds(Document doc)
+    {
+        var type = MinSizeType(doc, 25);
+        var branch = SprinklerBranch(doc, type);
+        var head = Sprinkler(doc, 2000, 600, 2700);
+        int pipes0 = PipeCount(doc), fittings0 = FittingCount(doc);
+
+        var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var s1 = r1.Slots[0];
+        AssertTrue(s1.Drop is not null && s1.Tap is not null, $"not connected: {Text(r1)}");
+        AssertNear(25, s1.Drop!.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).AsDouble() * MmPerFoot, 0.01, "drop diameter mm");
+        var transition = HeadFitting(head) ?? throw new LiveAssertException($"no transition at the head; {Text(r1)}");
+        AssertTrue(FittingCount(doc) == fittings0 + 3, $"fittings +{FittingCount(doc) - fittings0}, expected elbow + tap + transition");
+
+        var r2 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, r1.Slots.ToArray());
+        var s2 = r2.Slots[0];
+        AssertTrue(s2.Drop?.Id == s1.Drop?.Id && s2.Arm?.Id == s1.Arm?.Id && s2.Elbow?.Id == s1.Elbow?.Id && s2.Tap?.Id == s1.Tap?.Id,
+            $"ids changed: {s1} -> {s2}; {Text(r2)}");
+        AssertTrue(HeadFitting(head)?.Id == transition.Id, "transition was replaced");
+        AssertTrue(PipeCount(doc) == pipes0 + 2 && FittingCount(doc) == fittings0 + 3, $"rerun: pipes +{PipeCount(doc) - pipes0}, fittings +{FittingCount(doc) - fittings0}");
+
+        // Clearing the slot as the component does (ReleaseClearedDrops, then tracking deletes the slot's elements).
+        FittingChain.DeleteAt(s2.Drop!, 0);
+        doc.Delete(new[] { s2.Drop!.Id, s2.Arm!.Id, s2.Elbow!.Id, s2.Tap!.Id });
+        doc.Regenerate();
+        AssertTrue(FittingCount(doc) == fittings0 && PipeCount(doc) == pipes0 && !HeadConnector(head).IsConnected,
+            $"after clearing: pipes +{PipeCount(doc) - pipes0}, fittings +{FittingCount(doc) - fittings0} (orphan transition?)");
+    }
+
+    private static System.Collections.Generic.HashSet<ElementId> Owned(params FixtureResult[] results) =>
+        new(results.SelectMany(r => r.Slots).SelectMany(s => new Element?[] { s.Drop, s.Arm }).Where(e => e is not null).Select(e => e!.Id));
+
+    private static FamilyInstance? HeadFitting(FamilyInstance head) =>
+        HeadConnector(head).AllRefs.Cast<Connector>().Select(c => c.Owner).OfType<FamilyInstance>()
+            .FirstOrDefault(f => f.Category?.BuiltInCategory == BuiltInCategory.OST_PipeFitting);
+
+    /// <summary>
+    /// The tap test type with its segments replaced by one new segment (own schedule) holding only the sizes of
+    /// at least <paramref name="minMm"/> mm: the 12.7 mm head size is missing.
+    /// </summary>
+    private static PipeType MinSizeType(Document doc, double minMm)
+    {
+        var type = SprinklerTapType(doc);
+        var manager = type.RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Segments;
+        var source = Enumerable.Range(0, manager.GetNumberOfRules(group)).Select(i => doc.GetElement(manager.GetRule(group, i).MEPPartId))
+            .OfType<PipeSegment>().FirstOrDefault() ?? throw new LiveAssertException("fixture: tap type has no pipe segment");
+        var sizes = source.GetSizes().Where(z => z.NominalDiameter * MmPerFoot >= minMm - 0.01)
+            .Select(z => new MEPSize(z.NominalDiameter, z.InnerDiameter, z.OuterDiameter, true, true)).ToList();
+        var schedule = PipeScheduleType.Create(doc, "DID Test " + minMm + "+");
+        var segment = PipeSegment.Create(doc, source.MaterialId, schedule.Id, sizes);
+        for (int i = manager.GetNumberOfRules(group) - 1; i >= 0; i--) manager.RemoveRule(group, i);
+        manager.AddRule(group, new RoutingPreferenceRule(segment.Id, "min " + minMm), 0);
+        doc.Regenerate();
+        AssertTrue(PipeFactory.CheckDiameter(type, 12.7 / MmPerFoot) is not null, "fixture: 12.7 mm is still in the size table");
+        return type;
+    }
+
     private static PipeType BaseSprinklerType(Document doc) =>
         new FilteredElementCollector(doc).OfClass(typeof(PipeType)).Cast<PipeType>().FirstOrDefault(t => t.Name == SprinklerType)
         ?? PipeTypeNamed(doc, "Default");

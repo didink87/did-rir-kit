@@ -70,6 +70,15 @@ public static class FixtureRoute
                 continue;
             }
 
+            // Between "on the axis" and one branch diameter off it there is no room for an elbow and a tap
+            // (the elbow would sit inside the branch): reject this branch with a clear reason.
+            if (arm > tolerance && arm < br.Diameter)
+            {
+                reason = $"Branch {br.Index}: armover is shorter than the branch diameter, too short for an elbow and a tap. " +
+                         "Put the fixture on the branch axis or at least one branch diameter off it.";
+                continue;
+            }
+
             var cost = t + arm;
             if (cost < bestCost)
             {

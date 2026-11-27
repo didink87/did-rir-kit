@@ -31,7 +31,8 @@ public static class FixtureConnector
     private const double SizeTolerance = 1e-6;
 
     public static FixtureResult Connect(Document doc, FamilyInstance fixture, IReadOnlyList<Pipe> branches,
-        ElementId? pipeTypeId, double? armDiameterFeet, double maxDistanceFeet, IReadOnlyList<FixtureSlot?> previous)
+        ElementId? pipeTypeId, double? armDiameterFeet, double maxDistanceFeet, IReadOnlyList<FixtureSlot?> previous,
+        ICollection<ElementId>? ownedPipes = null)
     {
         doc.Regenerate();
         var slots = new List<FixtureSlot>();
@@ -48,7 +49,7 @@ public static class FixtureConnector
         for (int i = 0; i < ids.Count; i++)
         {
             var prev = Valid(i < previous.Count ? previous[i] : null);
-            var (slot, detail) = ConnectOne(doc, fixture, ids[i], branches, pipeTypeId, armDiameterFeet, maxDistanceFeet, prev);
+            var (slot, detail) = ConnectOne(doc, fixture, ids[i], branches, pipeTypeId, armDiameterFeet, maxDistanceFeet, prev, ownedPipes);
             slots.Add(slot);
             details.Add(detail);
         }
@@ -56,14 +57,25 @@ public static class FixtureConnector
     }
 
     private static (FixtureSlot, string) ConnectOne(Document doc, FamilyInstance fixture, int connectorId,
-        IReadOnlyList<Pipe> branches, ElementId? pipeTypeId, double? armDiameter, double maxDistance, FixtureSlot prev)
+        IReadOnlyList<Pipe> branches, ElementId? pipeTypeId, double? armDiameter, double maxDistance, FixtureSlot prev,
+        ICollection<ElementId>? ownedPipes)
     {
         var fc = Lookup(fixture, connectorId);
         var classification = fc.PipeSystemType;
         var label = $"connector {connectorId} ({classification})";
 
-        // Connected to something that is not this slot's drop: leave it and keep what the slot had.
-        if (fc.IsConnected && !ConnectedToDrop(fc, prev.Drop)) return (prev, $"{label}: already connected");
+        if (fc.IsConnected && !ConnectedToDrop(fc, prev.Drop))
+        {
+            // Joined to a drop the caller tracks at another position (the fixture list was reordered or an item
+            // removed): that run is ours, so it is deleted and this slot is routed as usual. Anything else is
+            // foreign: leave it and keep what the slot had.
+            var stale = OwnedDropAt(doc, fc, ownedPipes);
+            if (stale is null) return (prev, $"{label}: already connected");
+            DeleteRun(doc, stale, ownedPipes!, prev);
+            doc.Regenerate();
+            fc = Lookup(fixture, connectorId);
+            if (fc.IsConnected && !ConnectedToDrop(fc, prev.Drop)) return (prev, $"{label}: already connected");
+        }
 
         var candidates = branches.Where(b => b is { IsValidObject: true } && (int?)ClassOf(b) == (int)classification).ToList();
         if (candidates.Count == 0) return (FixtureSlot.Empty, $"{label}: no matching pipe ({classification})");
@@ -107,7 +119,8 @@ public static class FixtureConnector
     {
         var vtol = doc.Application.VertexTolerance;
         var fc = Lookup(fixture, connectorId);
-        var dropDiameter = fc.Radius * 2;
+        // The connector size, or the next size the pipe type has: ConnectToFixture then puts a transition at the head.
+        var dropDiameter = doc.GetElement(typeId) is PipeType pipeType ? PipeFactory.FitDiameter(pipeType, fc.Radius * 2) : fc.Radius * 2;
         var systemId = branch.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId();
         var levelId = branch.get_Parameter(BuiltInParameter.RBS_START_LEVEL_PARAM).AsElementId();
 
@@ -181,6 +194,42 @@ public static class FixtureConnector
                 return true;
         }
         return false;
+    }
+
+    // A pipe of ownedPipes joined to fc directly or through a transition.
+    private static Pipe? OwnedDropAt(Document doc, Connector fc, ICollection<ElementId>? ownedPipes)
+    {
+        if (ownedPipes is null || ownedPipes.Count == 0) return null;
+        foreach (var id in ownedPipes)
+            if (doc.GetElement(id) is Pipe { IsValidObject: true } pipe && ConnectedToDrop(fc, pipe)) return pipe;
+        return null;
+    }
+
+    /// <summary>
+    /// Deletes a run this caller owns: the drop, the fittings at both of its ends (transition, elbow or tap) and,
+    /// when the elbow leads to an owned armover, that armover with the fittings at its far end. Elements of
+    /// <paramref name="keep"/> (the slot being routed now) are never deleted; pipes not in
+    /// <paramref name="ownedPipes"/> (the branch, the user's pipes) are never reached.
+    /// </summary>
+    private static void DeleteRun(Document doc, Pipe drop, ICollection<ElementId> ownedPipes, FixtureSlot keep)
+    {
+        var keepIds = new HashSet<ElementId>(new Element?[] { keep.Drop, keep.Arm, keep.Elbow, keep.Tap }
+            .Where(e => e is not null).Select(e => e!.Id));
+        var ids = new HashSet<ElementId> { drop.Id };
+        foreach (var f in FittingChain.At(drop, 0)) ids.Add(f.Id);
+        foreach (var f in FittingChain.At(drop, 1))
+        {
+            ids.Add(f.Id);
+            foreach (Connector c in f.MEPModel.ConnectorManager.Connectors)
+            {
+                if (!c.IsConnected) continue;
+                foreach (Connector r in c.AllRefs)
+                    if (r.Owner is Pipe arm && arm.Id != drop.Id && ownedPipes.Contains(arm.Id) && ids.Add(arm.Id))
+                        foreach (var g in FittingChain.At(arm, 1).Concat(FittingChain.At(arm, 0))) ids.Add(g.Id);
+            }
+        }
+        ids.ExceptWith(keepIds);
+        if (ids.Count > 0) doc.Delete(ids.ToList());
     }
 
     private static void DisconnectNonCurves(Connector c)

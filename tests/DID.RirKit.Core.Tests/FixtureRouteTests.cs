@@ -89,4 +89,22 @@ public class FixtureRouteTests
         Assert.False(plan.Straight);
         Assert.Equal(4, plan.Length, 2);
     }
+
+    [Fact]
+    public void ShortArmover_RejectedWithReason()
+    {
+        // 0.05 off the axis of a 0.1 diameter branch: neither on the axis nor room for an elbow and a tap.
+        var plan = FixtureRoute.Plan(Vec3.Zero, Vec3.UnitZ, new[] { B(0, -5, 0.05, 3, 5, 0.05, 3) }, 10, Tol, out var reason);
+        Assert.Null(plan);
+        Assert.Contains("too short for an elbow and a tap", reason);
+    }
+
+    [Fact]
+    public void ShortArmover_TriesNext()
+    {
+        var plan = FixtureRoute.Plan(Vec3.Zero, Vec3.UnitZ,
+            new[] { B(0, -5, 0.05, 3, 5, 0.05, 3), B(1, -5, 1, 4, 5, 1, 4) }, 10, Tol, out _);
+        Assert.NotNull(plan);
+        Assert.Equal(1, plan!.BranchIndex);
+    }
 }
