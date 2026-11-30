@@ -395,7 +395,7 @@ public static class StairsFactory
 
     /// <summary>Failure handling for every transaction the factory opens: warnings are deleted, errors roll back, and no modal dialog may show
     /// (the journal showed an error dialog "Top elevation of the run should not be less than Extend Below Base" that froze Revit).</summary>
-    private static void Guard(Transaction t, IFailuresPreprocessor pre)
+    internal static void Guard(Transaction t, IFailuresPreprocessor pre)
     {
         var opts = t.GetFailureHandlingOptions();
         opts.SetFailuresPreprocessor(pre);

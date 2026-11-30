@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Plumbing;
+using DID.RirKit.Core;
+using DID.RirKit.Revit;
 
 namespace DID.RirKit.LiveTests;
 
@@ -175,6 +178,59 @@ public static class Fixtures
         loop.Append(Line.CreateBound(p2, p3));
         loop.Append(Line.CreateBound(p3, p0));
         return loop;
+    }
+
+    // ---- Stairs fixtures (shared by StairsTests and StairsRailingTests; need NO open transaction, see tests/live/README.md) ----
+
+    /// <summary>Millimetres to internal feet.</summary>
+    public static double Ft(double mm) => mm / MmPerFoot;
+
+    /// <summary>Creates a base level and a top level (own committed transaction; the runner's TransactionGroup rolls them back).</summary>
+    public static (Level Base, Level Top) MakeLevels(Document doc, double baseMm = 0, double heightMm = 3000)
+    {
+        using var t = new Transaction(doc, "test levels");
+        t.Start();
+        var b = Level.Create(doc, Ft(baseMm));
+        var top = Level.Create(doc, Ft(baseMm + heightMm));
+        t.Commit();
+        return (b, top);
+    }
+
+    public static StairsType ComponentType(Document doc) =>
+        new FilteredElementCollector(doc).OfClass(typeof(StairsType)).Cast<StairsType>()
+            .Where(t => t.ConstructionMethod == StairsConstructionMethod.Assembled)
+            .OrderBy(t => t.Id.Value).FirstOrDefault()
+        ?? throw new LiveAssertException("fixture: no by-component stairs type");
+
+    /// <summary>Straight run input in mm (plan; z2Mm only to test the plan projection).</summary>
+    public static StairRunInput StairLine(double x1, double y1, double x2, double y2, double z2Mm = 0) =>
+        new(RunKind.Line, new Vec3(Ft(x1), Ft(y1), 0), new Vec3(Ft(x2), Ft(y2), Ft(z2Mm)), Vec3.Zero, 0, 0);
+
+    /// <summary>Arc run input in mm / degrees.</summary>
+    public static StairRunInput StairArc(double cx, double cy, double radiusMm, double startDeg, double sweepDeg)
+    {
+        var a0 = startDeg * Math.PI / 180;
+        var a1 = (startDeg + sweepDeg) * Math.PI / 180;
+        return new StairRunInput(RunKind.Arc,
+            new Vec3(Ft(cx + radiusMm * Math.Cos(a0)), Ft(cy + radiusMm * Math.Sin(a0)), 0),
+            new Vec3(Ft(cx + radiusMm * Math.Cos(a1)), Ft(cy + radiusMm * Math.Sin(a1)), 0),
+            new Vec3(Ft(cx), Ft(cy), 0), Ft(radiusMm), sweepDeg * Math.PI / 180);
+    }
+
+    public static StairsSpec StairSpec(Document doc, Level b, Level top, IReadOnlyList<StairRunInput> runs,
+        IReadOnlyList<int>? landingSteps = null, double widthMm = 1000, double landingMm = 1000) =>
+        new(b.Id, top.Id, ComponentType(doc).Id, Ft(widthMm), runs, landingSteps ?? new int[0], Ft(landingMm),
+            StairsRunJustification.Center, "test-sig");
+
+    /// <summary>
+    /// Builds a real by-component stair (levels 0..3000 mm by default; default railings of Revit kept) with <see cref="StairsFactory.Build"/>.
+    /// Default: one straight 4000 mm run. Needs NO open transaction (use [LiveTest(NoTransaction = true)]).
+    /// </summary>
+    public static Stairs BuildTestStair(Document doc, IReadOnlyList<StairRunInput>? runs = null, IReadOnlyList<int>? landingSteps = null, double baseMm = 0)
+    {
+        var (b, top) = MakeLevels(doc, baseMm);
+        var r = StairsFactory.Build(doc, StairSpec(doc, b, top, runs ?? new[] { StairLine(0, 0, 4000, 0) }, landingSteps));
+        return (Stairs)doc.GetElement(r.StairsId);
     }
 
     public static void AssertTrue(bool condition, string message)
