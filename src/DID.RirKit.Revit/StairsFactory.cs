@@ -247,9 +247,17 @@ public static class StairsFactory
         for (var i = runs.Count - 1; i >= 0; i--)
         {
             var piece = prep.Plan.Pieces[i];
-            // Run elevations are absolute (measured with a base level at 5000 mm), not relative to the base level.
-            runs[i].TopElevation = prep.Base.Elevation + (piece.RiserOffset + piece.Risers) * prep.RiserHeight;
-            runs[i].BaseElevation = prep.Base.Elevation + piece.RiserOffset * prep.RiserHeight;
+            // Measured with a base level at 5000 mm: the BaseElevation/TopElevation properties snap to a riser grid measured from
+            // project zero (+62.5 mm shift, wrong risers). The "Relative Base/Top Height" parameters are relative to the stair's base level and exact.
+            SetRelative(runs[i], BuiltInParameter.STAIRS_RUN_TOP_ELEVATION, (piece.RiserOffset + piece.Risers) * prep.RiserHeight);
+            SetRelative(runs[i], BuiltInParameter.STAIRS_RUN_BOTTOM_ELEVATION, piece.RiserOffset * prep.RiserHeight);
         }
+    }
+
+    private static void SetRelative(StairsRun run, BuiltInParameter bip, double feet)
+    {
+        var p = run.get_Parameter(bip);
+        if (p is null || p.IsReadOnly || !p.Set(feet))
+            throw new InvalidOperationException($"Cannot set run parameter {bip}.");
     }
 }
