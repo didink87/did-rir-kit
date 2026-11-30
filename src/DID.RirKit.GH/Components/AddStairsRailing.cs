@@ -127,7 +127,6 @@ public class AddStairsRailing : ElementTrackerComponent
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
-        Message = string.Empty;
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var doc) || !doc.IsValid) return;
         var document = doc.Value;
 
@@ -168,7 +167,7 @@ public class AddStairsRailing : ElementTrackerComponent
         {
             var pi = Params.IndexOfInputParam("Position");
             if (pi >= 0 && Params.Input[pi].VolatileDataCount > 0)
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Position is not a number, Treads is used.");
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Position is null or not a number, Treads is used.");
         }
 
         // A stairs rebuilt earlier in this same solve lives in RIR's open chain: regenerate so its railings read right.
@@ -210,6 +209,7 @@ public class AddStairsRailing : ElementTrackerComponent
     protected override void BeforeSolveInstance()
     {
         total = 0;
+        Message = string.Empty;
         base.BeforeSolveInstance();
     }
 }

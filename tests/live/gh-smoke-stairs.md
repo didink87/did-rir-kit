@@ -62,3 +62,17 @@ Same route and fixture (SmokeTop 3000 mm; the stairs `Type` is now set to `190mm
 Cleanup: stairs deleted by emptying `Runs`, GH document disposed, SmokeTop deleted; Project1 back to 23393 elements, 0 stairs, 0 railings, only Level 1. Nothing saved.
 
 Crash note: in the first attempt of this round, Revit crashed (journal.0840, "DID Stairs" transaction successful at 21:54:13, then `DBG_ERROR: Exception during DocumentChanged Event; Re-throwing!` in UndoMgr.cpp) right after the driver called the RIR ZUI method `ShowAllParameters` (to show the hidden Position input) on the railing component and queued a solve. The same solves without that call (this table) did not crash, so the suspect is that driver call (changing the parameters of a component inside a document that has no canvas), not the component. Position = Stringer through the component was therefore NOT tested live (factory test `Rail_Update_PositionChange_Recreates` covers the logic).
+
+
+## Polish round (2026-11-30, build `DIDGhSmoke_20261130221433` and earlier same-day builds)
+
+Same route and fixture (Type set to `190mm max riser 250mm going`). Re-run rows: (a) PASS, (b) PASS (same ids), (d) radius 2500 -> 2600 PASS (in place, same stairs, railings same ids), (c) Runs emptied PASS (0 stairs/railings), (g) two items, fallback C creates item 1 PASS (2 stairs, 4 railings), (h) ForceDefer + SimulateNoEnqueue PASS (stairs kept, warning shown), (i) base level change rebuilds PASS (14 risers, base 500).
+
+New rows:
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| (j) delete an unused finished stair: `ForceDefer`, solve, then Runs emptied (source and the component input cleared) before the idle action runs | PASS | solve 1 `waiting for Revit...`; idle built the stair, re-solve had no Runs; final 0 stairs / 0 runs / 0 railings, no orphan (swept in AfterSolveInstance) |
+| (k) item count shrinks 2 -> 1 before the idle action runs (`ForceDefer`) | PASS | final 1 stair, 2 railings, Stairs output only the item 0 stair; the finished stair of item 1 was swept |
+
+Driver note: a component-only `ExpireSolution(true)` does not re-collect an upstream persistent change, so the driver clears the component's own input (`Params.Input[i].ClearData()`) together with the source to emulate an edit. Cleanup: Project1 back to 23393 elements, 0 stairs, 0 railings, only Level 1. Nothing saved.

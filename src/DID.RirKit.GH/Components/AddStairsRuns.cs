@@ -211,10 +211,53 @@ public class AddStairsRuns : ElementTrackerComponent
     readonly Dictionary<int, string> pendingErrors = new();
     readonly Dictionary<int, Action> deferredWork = new();          // a later solve REPLACES earlier work of the same iteration
     readonly Dictionary<int, string> deferredSignatures = new();    // signature already deferred once and not yet seen up to date
+    readonly HashSet<int> solved = new();                           // iteration indexes this solve reached
     bool idleQueued;
+
+    protected override void BeforeSolveInstance()
+    {
+        solved.Clear();
+        base.BeforeSolveInstance();
+    }
+
+    protected override void AfterSolveInstance()
+    {
+        try { SweepUnsolved(); }
+        catch (Exception e) { AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Leftover stairs could not be cleaned up: " + e.Message); }
+        base.AfterSolveInstance();
+    }
+
+    /// <summary>The item count shrank: queued work and finished stairs of iterations this solve never reached must not stay behind (orphans).</summary>
+    void SweepUnsolved()
+    {
+        foreach (var k in deferredWork.Keys.Where(k => !solved.Contains(k)).ToList()) deferredWork.Remove(k);
+        foreach (var k in pendingErrors.Keys.Where(k => !solved.Contains(k)).ToList()) pendingErrors.Remove(k);
+        foreach (var k in deferredSignatures.Keys.Where(k => !solved.Contains(k)).ToList()) deferredSignatures.Remove(k);
+
+        var orphans = pending.Where(kv => !solved.Contains(kv.Key)).ToList();
+        foreach (var kv in orphans) pending.Remove(kv.Key);
+        foreach (var group in orphans.GroupBy(kv => kv.Value.Doc))
+        {
+            var document = group.Key;
+            UpdateDocument(document, () =>
+            {
+                foreach (var kv in group)
+                {
+                    try
+                    {
+                        if (document.GetElement(kv.Value.Id) is not { IsValidObject: true } element) continue;
+                        if (element.Pinned) element.Pinned = false;
+                        document.Delete(element.Id);
+                    }
+                    catch (Exception e) { AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "An unused stairs could not be deleted: " + e.Message); }
+                }
+            });
+        }
+    }
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
+        solved.Add(DA.Iteration);
         Message = string.Empty;
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var doc) || !doc.IsValid) return;
         var document = doc.Value;
@@ -225,14 +268,14 @@ public class AddStairsRuns : ElementTrackerComponent
 
         // Fallback C leftovers are looked at first, before any input can end the solve early.
         deferredWork.Remove(iteration);   // this solve supersedes work queued by an earlier one
-        pendingErrors.Remove(iteration, out var pendingFailure);
+        if (pendingErrors.Remove(iteration, out var pendingFailure))
+            deferredSignatures.Remove(iteration);   // the failure is reported once below; a manual recompute may retry (one deferral per recompute, no loop)
         Stairs? adopted = null;
         var adoptedNote = string.Empty;
-        if (pending.Remove(iteration, out var done) && done.Doc.IsEquivalent(document) && document.GetElement(done.Id) is Stairs ready
-            && !(tracked is { IsValidObject: true } && tracked.Id == ready.Id))
+        if (pending.Remove(iteration, out var done) && done.Doc.IsEquivalent(document) && document.GetElement(done.Id) is Stairs ready)
         {
-            adopted = ready;
-            adoptedNote = done.Note;
+            adoptedNote = done.Note;   // shown for an in-place idle update too
+            if (!(tracked is { IsValidObject: true } && tracked.Id == ready.Id)) adopted = ready;
         }
         var old = adopted ?? tracked;
 
@@ -254,8 +297,12 @@ public class AddStairsRuns : ElementTrackerComponent
             // A finished deferred stair that this solve does not use must not stay behind untracked.
             if (adopted is { IsValidObject: true } && (stairs is null || stairs.Id != adopted.Id))
             {
-                if (adopted.Pinned) adopted.Pinned = false;
-                document.Delete(adopted.Id);
+                try
+                {
+                    if (adopted.Pinned) adopted.Pinned = false;
+                    document.Delete(adopted.Id);
+                }
+                catch (Exception e) { AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "The unused stairs could not be deleted: " + e.Message); }
             }
         });
 
