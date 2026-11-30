@@ -115,6 +115,31 @@ New-Icon 'SlopedRailing' {
         $g.DrawLine((P $(if ($w -gt 2) { $dark } else { $green }) $w), (Pt $x ($y + 1)), (Pt $x 21))
     }
 }
+# Stairs: stepped profile with filled treads and a run arrow
+New-Icon 'Stairs' {
+    param($g)
+    $pts = [System.Drawing.PointF[]]@((Pt 2 21), (Pt 2 17), (Pt 8 17), (Pt 8 12), (Pt 14 12), (Pt 14 7), (Pt 20 7), (Pt 20 21))
+    $g.FillPolygon((B '#CFE4F8'), $pts)
+    $g.DrawPolygon((P $dark 1.8), $pts)
+    $g.DrawLine((P $orange 2), (Pt 3 14), (Pt 11 5))
+    $g.FillPolygon((B $orange), [System.Drawing.PointF[]]@((Pt 13 3), (Pt 7.5 4.5), (Pt 11.5 8.5)))
+}
+
+# StairsRailing: stepped stair profile with sloped top rail and posts
+New-Icon 'StairsRailing' {
+    param($g)
+    $g.DrawLine((P $dark 1.6), (Pt 2 21), (Pt 22 21))
+    $g.DrawLine((P '#9DB7D1' 2.4), (Pt 2 20), (Pt 8 20))
+    $g.DrawLine((P '#9DB7D1' 2.4), (Pt 8 16), (Pt 14 16))
+    $g.DrawLine((P '#9DB7D1' 2.4), (Pt 14 12), (Pt 20 12))
+    $g.DrawLine((P $dark 2.4), (Pt 3 8), (Pt 21 2))
+    foreach ($x in 3,9,15,21) {
+        $y = 8 - ($x - 3) / 3
+        $w = 1.4; if ($x -eq 3 -or $x -eq 21) { $w = 2.6 }
+        $yb = 19 - [math]::Floor(($x - 3) / 6) * 4 - 0
+        $g.DrawLine((P $(if ($w -gt 2) { $dark } else { $green }) $w), (Pt $x $y), (Pt $x $yb))
+    }
+}
 # SteelPlate: tilted steel plate with four corner holes
 New-Icon 'SteelPlate' {
     param($g)

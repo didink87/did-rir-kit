@@ -42,7 +42,7 @@ namespace DID.RirKit.GH.Components;
 public class AddStairsRuns : ElementTrackerComponent
 {
     public override Guid ComponentGuid => new("5E1A8C42-3B7D-4F90-A6C1-2D84E7B09F13");
-    protected override System.Drawing.Bitmap Icon => Icons.Get("StairsRuns") ?? Icons.Get("SlopedRailing");
+    protected override System.Drawing.Bitmap Icon => Icons.Get("Stairs");
 
     public override GH_Exposure Exposure => GH_Exposure.primary;
 
