@@ -32,8 +32,12 @@ namespace DID.RirKit.GH.Components;
 /// 3. ONE <c>WriteTrackedElement</c> (+ pin of a new stair) inside <c>UpdateDocument</c>, on every path including errors (PRINSIP 4.9).
 /// Fallback C (MANDATORY): when a transaction is already open (an earlier iteration or another writer opened the chain) the scope work is queued with
 /// RIR's <c>EnqueueIdlingAction</c>, the old stair (if any) is written back unchanged, and the idle action ends with <c>ExpireSolution(true)</c>;
-/// the next solve finds the finished stair in <see cref="pending"/> (matched by iteration) and tracks it.
-/// Errors: invalid input deletes the tracked stair (RIR convention: no valid element for invalid input); a failed Revit operation keeps the old stair.
+/// the next solve finds the finished stair in <see cref="pending"/> (matched by GH iteration, checked right after the read) and tracks it; a finished
+/// stair that this solve does not use is deleted, never left orphaned. Later work for the same iteration replaces earlier queued work, and a signature
+/// that was already deferred once is not deferred again (no endless ExpireSolution loop).
+/// Errors (decision, review round 1): MISSING or empty inputs write null (the tracked stair goes, as in RIR); every error (validation, geometry, a failed
+/// Revit operation, fallback C unavailable) keeps the old stair, writes it back, still outputs it and shows the message, so a transient bad value
+/// (a width typed half-way) never deletes the stair or the railings hosted on it.
 /// </summary>
 public class AddStairsRuns : ElementTrackerComponent
 {
@@ -71,7 +75,7 @@ public class AddStairsRuns : ElementTrackerComponent
             {
                 Name = "Runs",
                 NickName = "R",
-                Description = "Run curves in stair order, each a line or an arc (a polyline or polycurve of lines and arcs is exploded in order). The curve direction is the walking direction. Only the plan view counts: Z is ignored",
+                Description = "Run curves in stair order, each a line or an arc (a polyline or polycurve of lines and arcs is exploded in order). The curve direction is the walking direction. Only the plan view counts: Z is ignored. An arc is recognised within the Revit vertex tolerance, so an arc that was rebuilt or approximated (a NURBS arc, a fitted curve) may be refused: use a true arc or a polyline of true lines",
                 Access = GH_ParamAccess.list
             }
         ),
@@ -197,35 +201,65 @@ public class AddStairsRuns : ElementTrackerComponent
     /// <summary>Test-only (internal, off in production): queue the scope work as if a transaction were open, to exercise fallback C.</summary>
     internal static bool ForceDefer;
 
+    /// <summary>Test-only (internal, off in production): pretend RIR's EnqueueIdlingAction cannot be found.</summary>
+    internal static bool SimulateNoEnqueue;
+
     sealed record Outcome(Stairs? Stairs, StairsResult? Result, bool Created, bool Deferred, Exception? Error);
 
     // Fallback C state. Keys are GH iteration indexes; only touched on the Revit thread.
-    readonly Dictionary<int, (ARDB.Document Doc, ARDB.ElementId Id)> pending = new();
+    readonly Dictionary<int, (ARDB.Document Doc, ARDB.ElementId Id, string Note)> pending = new();
     readonly Dictionary<int, string> pendingErrors = new();
-    readonly List<Action> deferredWork = new();
+    readonly Dictionary<int, Action> deferredWork = new();          // a later solve REPLACES earlier work of the same iteration
+    readonly Dictionary<int, string> deferredSignatures = new();    // signature already deferred once and not yet seen up to date
     bool idleQueued;
 
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
+        Message = string.Empty;
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var doc) || !doc.IsValid) return;
         var document = doc.Value;
+        var iteration = DA.Iteration;
 
         // Exactly one read and one write per iteration, on every path (PRINSIP 4.9).
-        Params.ReadTrackedElement(_Stairs_, document, out Stairs? old);
+        Params.ReadTrackedElement(_Stairs_, document, out Stairs? tracked);
+
+        // Fallback C leftovers are looked at first, before any input can end the solve early.
+        deferredWork.Remove(iteration);   // this solve supersedes work queued by an earlier one
+        pendingErrors.Remove(iteration, out var pendingFailure);
+        Stairs? adopted = null;
+        var adoptedNote = string.Empty;
+        if (pending.Remove(iteration, out var done) && done.Doc.IsEquivalent(document) && document.GetElement(done.Id) is Stairs ready
+            && !(tracked is { IsValidObject: true } && tracked.Id == ready.Id))
+        {
+            adopted = ready;
+            adoptedNote = done.Note;
+        }
+        var old = adopted ?? tracked;
 
         Outcome outcome;
-        try { outcome = Solve(DA, doc, document, old); }
+        try
+        {
+            if (pendingFailure is not null) throw new InvalidOperationException(pendingFailure);
+            outcome = Solve(DA, doc, document, old, iteration, adopted is { Pinned: false });
+        }
         catch (Exception e) { outcome = Fail(e, old); }
 
         UpdateDocument(document, () =>
         {
-            var stairs = outcome.Stairs;
-            if (stairs is not null && stairs.IsValidObject && outcome.Created && !stairs.Pinned)
+            var stairs = outcome.Stairs is { IsValidObject: true } ? outcome.Stairs : null;
+            if (stairs is not null && outcome.Created && !stairs.Pinned)
                 stairs.Pinned = true;
-            Params.WriteTrackedElement(_Stairs_, document, stairs is not null && stairs.IsValidObject ? stairs : null!);
+            Params.WriteTrackedElement(_Stairs_, document, stairs!);
+
+            // A finished deferred stair that this solve does not use must not stay behind untracked.
+            if (adopted is { IsValidObject: true } && (stairs is null || stairs.Id != adopted.Id))
+            {
+                if (adopted.Pinned) adopted.Pinned = false;
+                document.Delete(adopted.Id);
+            }
         });
 
-        if (outcome.Stairs is { IsValidObject: true } result && outcome.Error is null)
+        if (outcome.Stairs is { IsValidObject: true } result)
         {
             DA.SetData(_Stairs_, result);
             if (outcome.Result is { } r)
@@ -235,37 +269,48 @@ public class AddStairsRuns : ElementTrackerComponent
                 Message = $"{r.RunIds.Count} runs · {r.LandingIds.Count} landings · {r.Risers} risers";
                 if (r.Message.Length > 0) AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, r.Message);
             }
-            else if (outcome.Deferred)
+            else
             {
-                Message = "waiting for Revit";
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, "Revit has an open transaction, so the stairs is made right after this solve.");
+                // A kept stair (error or waiting): hand its parts on too, so a downstream railing component never gets null.
+                var runIds = result.GetStairsRuns();
+                var landingIds = result.GetStairsLandings();
+                DA.SetDataList(_Runs_, runIds.Select(id => document.GetElement(id)).Where(e => e is not null));
+                DA.SetDataList(_Landings_, landingIds.Select(id => document.GetElement(id)).Where(e => e is not null));
+                Message = $"{runIds.Count} runs · {landingIds.Count} landings · {result.ActualRisersNumber} risers";
             }
         }
+        if (adoptedNote.Length > 0) AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, adoptedNote);
 
+        if (outcome.Deferred)
+        {
+            Message = "waiting for Revit...";
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, "Revit has an open transaction, so the stairs is made right after this solve.");
+        }
+
+        // RIR clears the outputs of an item that throws, so an error that KEEPS a stair is shown as a warning (outputs stay); an error with nothing to keep is thrown.
         if (outcome.Error is not null)
-            ExceptionDispatchInfo.Capture(outcome.Error).Throw();
+        {
+            if (outcome.Stairs is { IsValidObject: true } && outcome.Error is RuntimeException)
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, outcome.Error.Message + " The existing stairs was kept.");
+            else
+                ExceptionDispatchInfo.Capture(outcome.Error).Throw();
+        }
     }
 
-    /// <summary>Turns an exception into the stair to keep: bad input removes the stair, a failed Revit operation keeps the old one.</summary>
+    /// <summary>Every error keeps the old stair (when it is still valid) and reports the message; see the class summary.</summary>
     static Outcome Fail(Exception e, Stairs? old)
     {
-        switch (e)
+        var keep = old is { IsValidObject: true } ? old : null;
+        Exception error = e switch
         {
-            case RuntimeException:
-                return new Outcome(null, null, false, false, e);
-            case ArgumentException:
-                return new Outcome(null, null, false, false, new RuntimeException(e.Message));
-            case InvalidOperationException:
-            {
-                var keep = old is { IsValidObject: true } ? old : null;
-                return new Outcome(keep, null, false, false, new RuntimeException(e.Message));
-            }
-            default:
-                return new Outcome(old is { IsValidObject: true } ? old : null, null, false, false, e);
-        }
+            RuntimeException => e,
+            ArgumentException or InvalidOperationException => new RuntimeException(e.Message),
+            _ => e,
+        };
+        return new Outcome(keep, null, false, false, error);
     }
 
-    Outcome Solve(IGH_DataAccess DA, RirTypes.Document doc, ARDB.Document document, Stairs? old)
+    Outcome Solve(IGH_DataAccess DA, RirTypes.Document doc, ARDB.Document document, Stairs? old, int iteration, bool adoptedUnpinned)
     {
         var empty = new Outcome(null, null, false, false, null);
 
@@ -316,31 +361,26 @@ public class AddStairsRuns : ElementTrackerComponent
         try { StairsFactory.Validate(document, spec); }
         catch (ArgumentException e) { throw new RuntimeException(e.Message); }
 
-        // Consequence of an earlier deferred solve (fallback C): a failed one is reported (and the old stairs kept);
-        // a finished one is adopted as the old stairs (it is pinned and not tracked yet), then the normal path decides what is left to do.
-        var iteration = DA.Iteration;
-        if (pendingErrors.Remove(iteration, out var failure))
-            throw new InvalidOperationException(failure);
-        var adopted = false;
-        if (pending.Remove(iteration, out var done) && done.Doc.IsEquivalent(document) && document.GetElement(done.Id) is Stairs ready
-            && !(old is { IsValidObject: true } && old.Id == ready.Id))
-        {
-            old = ready;
-            adopted = !ready.Pinned;
-        }
-
         var oldValid = old is { IsValidObject: true };
         var needsScope = !oldValid || (!StairsFactory.IsUpToDate(old!, spec) && old!.Pinned);
         if (!needsScope)
-            return new Outcome(old, StairsFactory.Update(document, old!, spec), adopted, false, null);   // up to date, or unpinned: no scope
+        {
+            if (oldValid && StairsFactory.IsUpToDate(old!, spec)) deferredSignatures.Remove(iteration);
+            return new Outcome(old, StairsFactory.Update(document, old!, spec), adoptedUnpinned, false, null);   // up to date, or unpinned: no scope
+        }
 
         if (document.IsModifiable || ForceDefer)
         {
+            // Already deferred once for this very input and still stale: do not loop, keep the old stair and say so.
+            if (deferredSignatures.TryGetValue(iteration, out var last) && last == signature)
+                throw new InvalidOperationException("The stairs could not be brought up to date after waiting for Revit. Recompute once Revit has no open transaction.");
             Defer(document, iteration, oldValid ? old!.Id : null, spec);
+            deferredSignatures[iteration] = signature;
             return new Outcome(oldValid ? old : null, null, false, true, null);
         }
 
         // Strategy B: the chain is still closed, the edit scope may start.
+        deferredSignatures.Remove(iteration);
         var result = StairsScopeRunner.Run(document, () => oldValid ? StairsFactory.Update(document, old!, spec) : StairsFactory.Build(document, spec));
         var stairs = document.GetElement(result.StairsId) as Stairs ?? throw new InvalidOperationException("The stairs was not found after it was built.");
         return new Outcome(stairs, result, !oldValid, false, null);
@@ -355,33 +395,44 @@ public class AddStairsRuns : ElementTrackerComponent
 
     void Defer(ARDB.Document document, int iteration, ARDB.ElementId? oldId, StairsSpec spec)
     {
-        var enqueue = EnqueueIdlingAction.Value ??
-            throw new RuntimeException("Revit has an open transaction and the stairs cannot be made now. Recompute the solution.");
+        // InvalidOperationException, not RuntimeException: failing safe keeps the old stair (RuntimeException would delete it and its railings).
+        var enqueue = SimulateNoEnqueue ? null : EnqueueIdlingAction.Value;
+        if (enqueue is null)
+            throw new InvalidOperationException("Revit has an open transaction and the stairs cannot be made now (RIR's idle queue was not found). Recompute the solution.");
 
-        deferredWork.Add(() =>
+        deferredWork[iteration] = () =>
         {
             try
             {
                 var existing = oldId is null ? null : document.GetElement(oldId) as Stairs;
                 var r = StairsScopeRunner.Run(document, () => existing is { IsValidObject: true } ? StairsFactory.Update(document, existing, spec) : StairsFactory.Build(document, spec));
                 if (document.GetElement(r.StairsId) is { Pinned: false }) StairsFactory.Pin(document, r.StairsId);
-                pending[iteration] = (document, r.StairsId);
+                pending[iteration] = (document, r.StairsId, r.Message);
             }
             catch (Exception e) { pendingErrors[iteration] = e.Message; }
-        });
+        };
 
         if (idleQueued) return;
         idleQueued = true;
-        enqueue.Invoke(null, new object[]
+        try
         {
-            (Action) (() =>
+            enqueue.Invoke(null, new object[]
             {
-                idleQueued = false;
-                var work = deferredWork.ToList();
-                deferredWork.Clear();
-                foreach (var item in work) item();
-                try { ExpireSolution(true); } catch { /* the document may be gone */ }
-            })
-        });
+                (Action) (() =>
+                {
+                    idleQueued = false;
+                    var work = deferredWork.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+                    deferredWork.Clear();
+                    foreach (var item in work) item();
+                    try { ExpireSolution(true); } catch { /* the document may be gone */ }
+                })
+            });
+        }
+        catch (Exception e)
+        {
+            idleQueued = false;
+            deferredWork.Remove(iteration);
+            throw new InvalidOperationException("Revit has an open transaction and the stairs cannot be made now (" + e.Message + "). Recompute the solution.");
+        }
     }
 }

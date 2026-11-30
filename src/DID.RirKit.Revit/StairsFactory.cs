@@ -49,7 +49,7 @@ internal sealed class StairsFailuresPreprocessor : IFailuresPreprocessor
 /// <b>Precondition:</b> the caller has NO open transaction (strategy B/C of tests/live/stairs-spike.md): a StairsEditScope
 /// cannot start inside one; <see cref="StairsScopeRunner"/> enforces that. The factory opens its own scope and transactions;
 /// on any failure the scope is cancelled and nothing remains. The new stair keeps Revit's default railings.
-/// <see cref="Update"/> has the same precondition: in place it keeps the ElementId, a base level change or a failure rebuilds (new ElementId).
+/// <see cref="Update"/> has the same precondition: in place it keeps the ElementId; a failure, or a base level change that leaves a stale riser count, rebuilds (new ElementId).
 /// </summary>
 public static class StairsFactory
 {
@@ -209,8 +209,9 @@ public static class StairsFactory
     /// <item>Otherwise path "in-place": <c>StairsEditScope.Start(existing.Id)</c>, new runs and landings are created, the old ones deleted, type and top level
     /// set when they differ; the stair keeps its ElementId and its railings (see stairs-spike.md). Measured live (Project1): radius, width, landing
     /// add/move/remove, top level and type changes work in place.</item>
-    /// <item>Path "rebuild": a BASE level change ALWAYS rebuilds (the edit scope leaves a stale riser count, which the post-commit check catches), and so does
-    /// any in-place failure (scope cancelled, nothing changed). <see cref="Build"/> makes a new stair, pins it when the old one was pinned, then deletes the old one:
+    /// <item>Path "rebuild": a BASE level change rebuilds when it changes the riser count (the edit scope leaves a stale count, which the post-commit check catches;
+    /// measured through the component: base 0 to 500 mm under a 3000 mm top gave a new stair id with 14 instead of 16 risers and run elevations relative to the new base);
+    /// when the riser count stays the same the stair is updated in place (same ElementId). Any in-place failure also rebuilds (scope cancelled, nothing changed). <see cref="Build"/> makes a new stair, pins it when the old one was pinned, then deletes the old one:
     /// new ElementId and Revit's default railings (tested: Update_BaseLevelChange_Rebuilds, Update_InPlaceFailure_RebuildsPinned).</item>
     /// </list>
     /// The signature is written after success. Validation errors (ArgumentException) are thrown before anything is touched.
