@@ -35,4 +35,17 @@ public class StairSignatureTests
         Assert.NotEqual(
             Sig(runs: new[] { new StairRunInput(RunKind.Arc, Vec3.Zero, Vec3.UnitZ, Vec3.Zero, 2, 1) }),
             Sig(runs: new[] { new StairRunInput(RunKind.Arc, Vec3.Zero, Vec3.UnitZ, Vec3.Zero, 2, -1) }));
+
+    [Fact] public void Signature_ExtrasChange_Differs()
+    {
+        var runs = new[] { Line(0, 10) };
+        var a = StairSignature.Compute(runs, 1, 2, 3, 4, new int[0], 5, 0, new[] { 0.0, 10.0 });
+        var b = StairSignature.Compute(runs, 1, 2, 3, 4, new int[0], 5, 0, new[] { 0.0, 11.0 });
+        Assert.NotEqual(a, b);
+        Assert.Equal(a, StairSignature.Compute(runs, 1, 2, 3, 4, new int[0], 5, 0, new[] { 0.0, 10.0 }));
+    }
+
+    [Fact] public void Signature_NoExtras_SameAsBefore() =>
+        Assert.Equal(StairSignature.Compute(new[] { Line(0, 10) }, 1, 2, 3, 4, new int[0], 5, 0),
+            StairSignature.Compute(new[] { Line(0, 10) }, 1, 2, 3, 4, new int[0], 5, 0, new double[0]));
 }

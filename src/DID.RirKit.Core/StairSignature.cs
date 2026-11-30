@@ -15,9 +15,10 @@ public static class StairSignature
 {
     private const double Quantum = 1e-6;
 
-    /// <summary>Hash of all stair inputs (internal feet, rounded to 1e-6): SHA-256, first 16 hex chars.</summary>
+    /// <summary>Hash of all stair inputs (internal feet, rounded to 1e-6): SHA-256, first 16 hex chars. <paramref name="extras"/> are extra numbers that must change the hash.</summary>
     public static string Compute(IReadOnlyList<StairRunInput> runs, long baseLevelId, long topLevelId, long typeId,
-        double width, IReadOnlyList<int> landingSteps, double landingDepth, int justification)
+        double width, IReadOnlyList<int> landingSteps, double landingDepth, int justification,
+        IReadOnlyList<double>? extras = null)
     {
         var sb = new StringBuilder();
         sb.Append(baseLevelId.ToString(CultureInfo.InvariantCulture)).Append('|')
@@ -27,6 +28,9 @@ public static class StairSignature
           .Append(justification.ToString(CultureInfo.InvariantCulture)).Append('|');
         foreach (var n in landingSteps) sb.Append(n.ToString(CultureInfo.InvariantCulture)).Append(',');
         sb.Append('|');
+        // Context outside the curves that changes the stair (level elevations, riser/tread limits of the type): appended only when given,
+        // so signatures without extras stay as they were.
+        if (extras is { Count: > 0 }) { foreach (var e in extras) sb.Append(Q(e)).Append(','); sb.Append('|'); }
         foreach (var r in runs)
         {
             sb.Append(r.Kind == RunKind.Line ? 'L' : 'A').Append(':');

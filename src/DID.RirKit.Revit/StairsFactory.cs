@@ -49,6 +49,7 @@ internal sealed class StairsFailuresPreprocessor : IFailuresPreprocessor
 /// <b>Precondition:</b> the caller has NO open transaction (strategy B/C of tests/live/stairs-spike.md): a StairsEditScope
 /// cannot start inside one; <see cref="StairsScopeRunner"/> enforces that. The factory opens its own scope and transactions;
 /// on any failure the scope is cancelled and nothing remains. The new stair keeps Revit's default railings.
+/// <see cref="Update"/> has the same precondition: in place it keeps the ElementId, a base level change or a failure rebuilds (new ElementId).
 /// </summary>
 public static class StairsFactory
 {
@@ -202,13 +203,19 @@ public static class StairsFactory
 
     /// <summary>
     /// Brings <paramref name="existing"/> in line with <paramref name="spec"/>. Same precondition as <see cref="Build"/> (no open transaction).
-    /// Up to date: returned as is (path "none"). Not pinned: returned untouched with an explanatory Message (path "unpinned").
-    /// Otherwise path "in-place": <c>StairsEditScope.Start(existing.Id)</c>, the new runs and landings are created, the old ones deleted, type and
-    /// base/top level set when they differ; the stair keeps its ElementId (and its railings, see stairs-spike.md). If that fails (scope cancelled,
-    /// nothing changed) the path is "rebuild": <see cref="Build"/> a new stair, then delete the old one (new ElementId, railings reset to Revit defaults).
-    /// Measured live (Project1): radius, width, landing add/move/remove, top level (STAIRS_TOP_LEVEL_PARAM) and type changes work in place; a BASE level change does not (stale riser count, caught by the post-commit check) and uses the rebuild path (same ElementId,
-    /// same 2 default railings, no orphan runs/landings). The rebuild path is a safety net not reached by any tested change kind.
-    /// The signature is always written after success. Validation errors (ArgumentException) are thrown before anything is touched.
+    /// <list type="bullet">
+    /// <item>Up to date: returned as is (path "none").</item>
+    /// <item>Not pinned: returned untouched with an explanatory Message (path "unpinned").</item>
+    /// <item>Otherwise path "in-place": <c>StairsEditScope.Start(existing.Id)</c>, new runs and landings are created, the old ones deleted, type and top level
+    /// set when they differ; the stair keeps its ElementId and its railings (see stairs-spike.md). Measured live (Project1): radius, width, landing
+    /// add/move/remove, top level and type changes work in place.</item>
+    /// <item>Path "rebuild": a BASE level change ALWAYS rebuilds (the edit scope leaves a stale riser count, which the post-commit check catches), and so does
+    /// any in-place failure (scope cancelled, nothing changed). <see cref="Build"/> makes a new stair, pins it when the old one was pinned, then deletes the old one:
+    /// new ElementId and Revit's default railings (tested: Update_BaseLevelChange_Rebuilds, Update_InPlaceFailure_RebuildsPinned).</item>
+    /// </list>
+    /// The signature is written after success. Validation errors (ArgumentException) are thrown before anything is touched.
+    /// <b>Failure window:</b> when the post-commit verification of an in-place update fails and the rebuild then fails too, the stale old stair is left
+    /// in the document with its OLD signature (never two stairs); the next Update sees the signature mismatch and tries again, so it self-heals.
     /// </summary>
     public static StairsResult Update(Document doc, Stairs existing, StairsSpec spec)
     {
@@ -254,6 +261,9 @@ public static class StairsFactory
             return built with { Message = Join(built.Message, note) };
         }
     }
+
+    /// <summary>Pins the element in its own transaction (no transaction may be open). Used for a stair built outside RIR's transaction chain.</summary>
+    public static void Pin(Document doc, ElementId id) => SetPinned(doc, id);
 
     private static void SetPinned(Document doc, ElementId id)
     {
@@ -407,6 +417,8 @@ public static class StairsFactory
             using var t = new Transaction(doc, "DID Stairs cleanup");
             Guard(t, new StairsFailuresPreprocessor());
             t.Start();
+            var e = doc.GetElement(stairsId);
+            if (e.Pinned) e.Pinned = false;   // a pinned element cannot be deleted
             doc.Delete(stairsId);
             t.Commit();
         }

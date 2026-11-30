@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
 using DID.RirKit.Core;
 using Rhino.Geometry;
+using RhinoInside.Revit.Convert.Geometry;
+using RhinoInside.Revit.GH.Exceptions;
 using ARDB = Autodesk.Revit.DB;
 
 namespace DID.RirKit.GH.Support;
@@ -28,4 +32,58 @@ static class Conversions
         line = new Line(curve.PointAtStart, curve.PointAtEnd);
         return line.IsValid && line.Length > tolerance;
     }
+
+    /// <summary>
+    /// Stair run curves to Core inputs (internal feet). A line becomes <see cref="RunKind.Line"/>; an arc becomes <see cref="RunKind.Arc"/> with its centre,
+    /// radius and signed sweep (positive = counter-clockwise seen from +Z, from the arc plane normal against +Z); a polyline or polycurve is exploded in order,
+    /// each segment being a line or an arc. Anything else throws <see cref="RuntimeException"/>. An arc whose plane is not horizontal is taken from its plan
+    /// projection (its start and end keep their Z, so the factory notes that the curve was projected). <paramref name="tolerance"/> is in Rhino model units.
+    /// </summary>
+    public static IReadOnlyList<StairRunInput> ToStairRunInputs(IEnumerable<Curve> curves, double tolerance)
+    {
+        var result = new List<StairRunInput>();
+        foreach (var curve in curves)
+        {
+            if (curve is null || !curve.IsValid) throw new RuntimeException("A run curve is not valid.");
+            if (TryOne(curve, tolerance, out var one)) { result.Add(one); continue; }
+
+            var segments = curve.DuplicateSegments();
+            if (segments is null || segments.Length < 2 || curve.IsClosed && segments.Length < 3)
+                throw new RuntimeException("Runs only accepts lines and arcs");
+            foreach (var segment in segments)
+            {
+                if (!TryOne(segment, tolerance, out var part)) throw new RuntimeException("Runs only accepts lines and arcs");
+                result.Add(part);
+            }
+        }
+        return result;
+    }
+
+    static bool TryOne(Curve curve, double tolerance, out StairRunInput input)
+    {
+        input = default;
+        if (TryGetLine(curve, tolerance, out var line))
+        {
+            input = new StairRunInput(RunKind.Line, Feet(line.From), Feet(line.To), Vec3.Zero, 0, 0);
+            return true;
+        }
+        if (!TryGetPlanArc(curve, tolerance, out var arc)) return false;
+
+        var sign = arc.Plane.Normal.Z < 0 ? -1.0 : 1.0;
+        var center = arc.Center;
+        input = new StairRunInput(RunKind.Arc, Feet(curve.PointAtStart), Feet(curve.PointAtEnd), Feet(new Point3d(center.X, center.Y, 0)),
+            GeometryEncoder.ToInternalLength(arc.Radius), sign * arc.Angle);
+        return true;
+    }
+
+    static bool TryGetPlanArc(Curve curve, double tolerance, out Arc arc)
+    {
+        arc = Arc.Unset;
+        if (curve.TryGetArc(out arc, tolerance) && arc.IsValid && Math.Abs(arc.Plane.Normal.Z) > 1 - 1e-6) return true;
+
+        var plan = Curve.ProjectToPlane(curve, Plane.WorldXY);
+        return plan is not null && plan.TryGetArc(out arc, tolerance) && arc.IsValid && Math.Abs(arc.Plane.Normal.Z) > 1 - 1e-6;
+    }
+
+    static Vec3 Feet(Point3d p) => new(GeometryEncoder.ToInternalLength(p.X), GeometryEncoder.ToInternalLength(p.Y), GeometryEncoder.ToInternalLength(p.Z));
 }
