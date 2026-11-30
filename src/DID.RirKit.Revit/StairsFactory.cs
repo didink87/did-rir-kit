@@ -61,6 +61,9 @@ public static class StairsFactory
     /// <summary>Throws <see cref="ArgumentException"/> for input that cannot make a stair. Changes nothing.</summary>
     public static void Validate(Document doc, StairsSpec spec) => Prepare(doc, spec);
 
+    /// <summary>Largest arc sweep accepted (355 degrees plus a small epsilon).</summary>
+    private const double MaxArcSweep = 355 * Math.PI / 180 + 1e-6;
+
     private static Prepared Prepare(Document doc, StairsSpec spec)
     {
         if (doc is null) throw new ArgumentNullException(nameof(doc));
@@ -71,7 +74,7 @@ public static class StairsFactory
 
         var baseLevel = doc.GetElement(spec.BaseLevelId) as Level ?? throw new ArgumentException("Base level not found.");
         var topLevel = doc.GetElement(spec.TopLevelId) as Level ?? throw new ArgumentException("Top level not found.");
-        var rise = topLevel.Elevation - baseLevel.Elevation;
+        var rise = topLevel.ProjectElevation - baseLevel.ProjectElevation;
         if (!(rise > 0)) throw new ArgumentException("The top level must be above the base level.");
 
         if (doc.GetElement(spec.TypeId) is not StairsType type)
@@ -96,7 +99,7 @@ public static class StairsFactory
                     throw new ArgumentException($"Run {i + 1} is not a valid arc.");
                 var sweep = Math.Abs(r.SweepRadians);
                 if (sweep < 1e-9) throw new ArgumentException($"Run {i + 1} is a zero-length arc.");
-                if (sweep >= 2 * Math.PI - 1e-6) throw new ArgumentException($"Run {i + 1} is a full circle; an arc run must be less than 360 degrees.");
+                if (sweep > MaxArcSweep) throw new ArgumentException($"Run {i + 1} is an arc of {sweep * 180 / Math.PI:0.#} degrees; an arc run can be at most 355 degrees (use two arcs for more).");
                 lengths.Add(r.Radius * sweep);
             }
         }
@@ -313,8 +316,8 @@ public static class StairsFactory
                     var oldRuns = stairs.GetStairsRuns().ToList();
                     var oldLandings = stairs.GetStairsLandings().ToList();
                     // Keep base < top at every step: when the top moves up set it first, otherwise the base first.
-                    var curTop = (doc.GetElement(stairs.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM).AsElementId()) as Level)?.Elevation ?? double.MinValue;
-                    if (prep.Top.Elevation > curTop)
+                    var curTop = (doc.GetElement(stairs.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM).AsElementId()) as Level)?.ProjectElevation ?? double.MinValue;
+                    if (prep.Top.ProjectElevation > curTop)
                     {
                         SetLevel(stairs, BuiltInParameter.STAIRS_TOP_LEVEL_PARAM, spec.TopLevelId);
                         SetLevel(stairs, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, spec.BaseLevelId);
@@ -434,7 +437,7 @@ public static class StairsFactory
             // Measured at base levels 5000/3500/3750 mm: a run created with its path at base level + RiserOffset * riserHeight gets exactly the right
             // base/top elevation (relative to the base level) by itself. Setting Base/TopElevation afterwards is NOT needed and misbehaves (rounds to a
             // riser grid from project zero, and rejects values below the level elevation). Straight paths must lie at that Z (Z = 0 is rejected).
-            var z = prep.Base.Elevation + piece.RiserOffset * prep.RiserHeight;
+            var z = prep.Base.ProjectElevation + piece.RiserOffset * prep.RiserHeight;
             var input = spec.Runs[piece.CurveIndex];
             StairsRun run;
             if (input.Kind == RunKind.Line)

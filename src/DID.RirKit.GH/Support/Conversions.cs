@@ -36,8 +36,8 @@ static class Conversions
     /// <summary>
     /// Stair run curves to Core inputs (internal feet). A line becomes <see cref="RunKind.Line"/>; an arc becomes <see cref="RunKind.Arc"/> with its centre,
     /// radius and signed sweep (positive = counter-clockwise seen from +Z, from the arc plane normal against +Z); a polyline or polycurve is exploded in order,
-    /// each segment being a line or an arc. Anything else throws <see cref="RuntimeException"/>. An arc whose plane is not horizontal is taken from its plan
-    /// projection (its start and end keep their Z, so the factory notes that the curve was projected). <paramref name="tolerance"/> is in Rhino model units.
+    /// each segment being a line or an arc. Anything else throws <see cref="RuntimeException"/>. An arc whose plane is not horizontal is refused (use a horizontal arc); lines keep their plan
+    /// projection (start and end keep their Z, so the factory notes that the curve was projected). <paramref name="tolerance"/> is in Rhino model units.
     /// </summary>
     public static IReadOnlyList<StairRunInput> ToStairRunInputs(IEnumerable<Curve> curves, double tolerance)
     {
@@ -49,10 +49,10 @@ static class Conversions
 
             var segments = curve.DuplicateSegments();
             if (segments is null || segments.Length < 2 || curve.IsClosed && segments.Length < 3)
-                throw new RuntimeException("Runs only accepts lines and arcs");
+                throw new RuntimeException("Runs only accepts lines and horizontal arcs (a tilted arc is refused; use a horizontal arc)");
             foreach (var segment in segments)
             {
-                if (!TryOne(segment, tolerance, out var part)) throw new RuntimeException("Runs only accepts lines and arcs");
+                if (!TryOne(segment, tolerance, out var part)) throw new RuntimeException("Runs only accepts lines and horizontal arcs (a tilted arc is refused; use a horizontal arc)");
                 result.Add(part);
             }
         }

@@ -25,7 +25,7 @@ public static class StairsTests
     private static void AssertReachesTop(Document doc, StairsResult r, Level b, Level top, bool expectMessage = false, double belowMm = 2)
     {
         var stairs = (Stairs)doc.GetElement(r.StairsId);
-        var rise = top.Elevation - b.Elevation;
+        var rise = top.ProjectElevation - b.ProjectElevation;
         var n = ExpectedRisers(doc);
         AssertTrue(r.Risers == n, $"risers {r.Risers}, expected ceil(height / max riser) = {n}");
         var sumRuns = r.RunIds.Sum(id => ((StairsRun)doc.GetElement(id)).ActualRisersNumber);
@@ -47,9 +47,9 @@ public static class StairsTests
             var bb = run.get_BoundingBox(null);
             minZ = Math.Min(minZ, bb.Min.Z); maxZ = Math.Max(maxZ, bb.Max.Z);
         }
-        AssertNear(top.Elevation * MmPerFt, maxZ * MmPerFt, 2, "highest point of the runs vs top level elevation");
+        AssertNear(top.ProjectElevation * MmPerFt, maxZ * MmPerFt, 2, "highest point of the runs vs top level elevation");
         // Straight runs end exactly at the base level; a spiral run's bounding box reaches ~448 mm lower (measured: soffit/supports of the curved run), never above it.
-        var minMm = (minZ - b.Elevation) * MmPerFt;
+        var minMm = (minZ - b.ProjectElevation) * MmPerFt;
         AssertTrue(minMm <= 2 && minMm >= -belowMm, $"lowest point of the runs is {minMm:0.#} mm from the base level elevation (allowed {-belowMm}..2)");
 
         var sig = StairsSource.TryRead(stairs, out var s);
@@ -90,6 +90,35 @@ public static class StairsTests
             var r = StairsFactory.Build(doc, StairSpec(doc, b, top, new[] { StairArc(0, 0, 1000, 0, sweep) }));
             AssertTrue(r.RunIds.Count == 1, $"sweep {sweep}: expected 1 run, got {r.RunIds.Count}");
             AssertReachesTop(doc, r, b, top, belowMm: 500);
+        }
+    }
+
+    /// <summary>Elevation Base offset (Level.Elevation != Level.ProjectElevation): stairs must still land at the absolute Z of the levels.</summary>
+    [LiveTest(NoTransaction = true)]
+    public static void Build_NonZeroElevationBase(Document doc)
+    {
+        var cases = new (string Name, Func<StairRunInput[]> Runs, double LandingMm)[]
+        {
+            ("straight", () => new[] { StairLine(0, 0, 4000, 0) }, 0),
+            ("landing", () => new[] { StairLine(0, 0, 3000, 0), StairLine(4000, 0, 7000, 0) }, 0),
+            ("arc", () => new[] { StairArc(0, 0, 2500, 10, 90) }, 0),
+        };
+        foreach (var c in cases)
+        {
+            var (b, top) = MakeLevels(doc, baseMm: 1500);
+            using (var t = new Transaction(doc, "offset elevation base"))
+            {
+                t.Start();
+                var basePoint = BasePoint.GetProjectBasePoint(doc);
+                if (basePoint.Pinned) basePoint.Pinned = false;
+                ((LevelType)doc.GetElement(b.GetTypeId())).get_Parameter(BuiltInParameter.LEVEL_RELATIVE_BASE_TYPE)?.Set(0); // Project Base Point
+                ElementTransformUtils.MoveElement(doc, basePoint.Id, new XYZ(0, 0, Ft(1000)));
+                doc.Regenerate();
+                t.Commit();
+            }
+            AssertTrue(Math.Abs(b.ProjectElevation - b.Elevation) * MmPerFt > 500, c.Name + $": fixture did not offset Elevation (offset {(b.ProjectElevation - b.Elevation) * MmPerFt:0.#} mm)");
+            var r = StairsFactory.Build(doc, StairSpec(doc, b, top, c.Runs()));
+            AssertReachesTop(doc, r, b, top, belowMm: c.Name == "arc" ? 500 : 2);
         }
     }
 
@@ -165,6 +194,7 @@ public static class StairsTests
         AssertRejects(doc, StairSpec(doc, b, top, ok, widthMm: -1), "width -1");
         AssertRejects(doc, StairSpec(doc, b, top, new[] { StairLine(0, 0, 0, 0) }), "zero-length line");
         AssertRejects(doc, StairSpec(doc, b, top, new[] { StairArc(0, 0, 2000, 0, 360) }), "360 degree arc");
+        AssertRejects(doc, StairSpec(doc, b, top, new[] { StairArc(0, 0, 2000, 0, 359) }), "359 degree arc (limit is 355)");
         AssertRejects(doc, StairSpec(doc, b, top, new StairRunInput[0]), "empty runs");
         AssertRejects(doc, StairSpec(doc, b, top, ok, landingMm: -5), "negative landing depth");
         AssertRejects(doc, StairSpec(doc, b, top, ok, new[] { 99 }), "landing step out of range");
@@ -218,7 +248,7 @@ public static class StairsTests
         // ("Stair top end exceeds ..." in the spike) that must be deleted by the preprocessor, not shown as a dialog.
         StairsFactory.AfterRunsHook = (d, runs) =>
             StairsRun.SetLocationPathForStraightRun(runs[0], Autodesk.Revit.DB.Line.CreateBound(
-                new XYZ(0, 0, b.Elevation), new XYZ(Ft(4500), 0, b.Elevation)));
+                new XYZ(0, 0, b.ProjectElevation), new XYZ(Ft(4500), 0, b.ProjectElevation)));
         StairsResult r;
         try { r = StairsFactory.Build(doc, StairSpec(doc, b, top, new[] { StairLine(0, 0, 6000, 0) })); }
         finally { StairsFactory.AfterRunsHook = null; }

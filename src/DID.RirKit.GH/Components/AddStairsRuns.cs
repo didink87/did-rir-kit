@@ -258,7 +258,6 @@ public class AddStairsRuns : ElementTrackerComponent
     protected override void TrySolveInstance(IGH_DataAccess DA)
     {
         solved.Add(DA.Iteration);
-        Message = string.Empty;
         if (!RirParams.Document.TryGetDocumentOrCurrent(this, DA, "Document", out var doc) || !doc.IsValid) return;
         var document = doc.Value;
         var iteration = DA.Iteration;
@@ -399,7 +398,7 @@ public class AddStairsRuns : ElementTrackerComponent
 
         // Level elevations and the type's riser/tread limits change the stairs without touching the curves, so they join the signature.
         var signature = StairSignature.Compute(runs, baseLevel.Value.Id.Value, topLevel.Value.Id.Value, type.Id.Value, width, steps, landingDepth,
-            justification, new[] { baseLevel.Value.Elevation, topLevel.Value.Elevation, type.MaxRiserHeight, type.MinTreadDepth });
+            justification, new[] { baseLevel.Value.ProjectElevation, topLevel.Value.ProjectElevation, type.MaxRiserHeight, type.MinTreadDepth });
 
         var spec = new StairsSpec(baseLevel.Value.Id, topLevel.Value.Id, type.Id, width, runs, steps, landingDepth,
             justification switch { 0 => StairsRunJustification.Left, 2 => StairsRunJustification.Right, _ => StairsRunJustification.Center },
@@ -442,7 +441,7 @@ public class AddStairsRuns : ElementTrackerComponent
 
     void Defer(ARDB.Document document, int iteration, ARDB.ElementId? oldId, StairsSpec spec)
     {
-        // InvalidOperationException, not RuntimeException: failing safe keeps the old stair (RuntimeException would delete it and its railings).
+        // InvalidOperationException, not RuntimeException: failing safe keeps the old stair (Fail turns it into a RuntimeException, which keeps the old stair with a warning, but this failure is not about the input).
         var enqueue = SimulateNoEnqueue ? null : EnqueueIdlingAction.Value;
         if (enqueue is null)
             throw new InvalidOperationException("Revit has an open transaction and the stairs cannot be made now (RIR's idle queue was not found). Recompute the solution.");

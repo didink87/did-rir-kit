@@ -1,6 +1,5 @@
 using System;
 using Autodesk.Revit.DB;
-
 using Autodesk.Revit.DB.ExtensibleStorage;
 
 namespace DID.RirKit.Revit;
@@ -24,14 +23,23 @@ public static class StairsSource
     public static bool TryRead(Element stairs, out string signature)
     {
         signature = string.Empty;
-        var schema = Schema.Lookup(SchemaGuid);
-        if (schema is null) return false;
+        try
+        {
+            var schema = Schema.Lookup(SchemaGuid);
+            if (schema is null) return false;
 
-        var entity = stairs.GetEntity(schema);
-        if (entity is null || !entity.IsValid()) return false;
+            var entity = stairs.GetEntity(schema);
+            if (entity is null || !entity.IsValid()) return false;
 
-        signature = entity.Get<string>(SignatureField);
-        return true;
+            signature = entity.Get<string>(SignatureField);
+            return true;
+        }
+        catch (Exception)
+        {
+            // A foreign schema with our GUID but other fields: treat as unmarked, never crash a solve.
+            signature = string.Empty;
+            return false;
+        }
     }
 
     // Schemas live in the Revit session: look up first, a second schema with the same GUID throws.

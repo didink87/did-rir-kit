@@ -118,10 +118,10 @@ Native Revit stairs by component (`Stairs`, `StairsRun`, `StairsLanding`, no Dir
 | Landings | Landings of the stairs |
 
 - **Risers and tread.** The riser count is `ceil(level height / type max riser)` and the tread depth is the type's minimum tread. The component computes the distribution over the curves and cuts the runs so that Revit gets run lengths of exactly `(risers - 1) * tread`. A curve that is too short for its risers is refused with a message that says how long it must be.
-- **Landings by step.** A landing sits between two consecutive input curves (the stairs makes it with Revit's automatic landing) and after every riser number in `Landing After Step`: the run is cut in two collinear runs with a gap of one landing depth, and a landing fills the gap. Leave a gap between two curves that meet at a corner: two lines that touch corner to corner at 90 degrees are refused by Revit (`Cannot create automatic landing(s) ...`) and the old stairs is kept.
-- **Arcs.** An arc becomes a curved (spiral) run, up to just under 360 degrees (a full circle is refused). The arc must be long enough for the planned risers.
+- **Landings by step.** A landing sits between two consecutive input curves (the stairs makes it with Revit's automatic landing) and after every riser number in `Landing After Step`: the run is cut in two collinear runs with a gap of one landing depth, and a landing fills the gap. Leave a gap between two curves that meet at a corner: two lines that touch corner to corner at 90 degrees are refused by Revit (`Cannot create automatic landing(s) ...`) and the old stairs is kept. An exploded L-shape polyline (two lines meeting corner to corner at 90 degrees) hits this: leave a gap, or use a polyline with an arc or a gap in it.
+- **Arcs.** An arc becomes a curved (spiral) run, up to 355 degrees (a longer arc is refused with a message; use two arcs). The arc must be long enough for the planned risers.
 - **Updates.** Recomputing keeps every ElementId. A changed radius, width, landing, type or level normally updates the same stairs in place. A base level change that changes the riser count, or a top level change that needs a new riser distribution over curves with landings, rebuilds the stairs (new stairs id, railings recreated on it); the Warning says `Updated by rebuilding`.
-- **Errors keep the old stairs.** Bad input (width 0, a step outside the stair, a full circle, a failed Revit operation) shows a Warning ending `The existing stairs was kept.` Only a missing or empty input deletes the stairs, its runs, landings and railings. A stairs you unpinned is left unchanged with a Warning.
+- **Errors keep the old stairs.** Bad input (width 0, a step outside the stair, an arc over 355 degrees, a failed Revit operation) shows a Warning ending `The existing stairs was kept.` Only a missing or empty input deletes the stairs, its runs, landings and railings. A stairs you unpinned is left unchanged with a Warning.
 - **Message** `<n> runs · <n> landings · <n> risers`. `waiting for Revit...` means another RIR component had the transaction open, so the stairs is made right after the solve and appears on the next one (this happens for every item after the first in one solve).
 - **Not in v1:** sketched free-form runs, monolithic or precast stair types, ramps, supports and stringer editing, multistory stairs, spline or free curves (a polyline is accepted only when it consists of lines and arcs).
 
@@ -143,7 +143,8 @@ Native railings on both sides of a stairs from `DID Stairs (Runs) RIR` (or any b
 - Revit's two default railings on a new stairs are replaced. Each railing the component makes carries a marker with its position and the size of the set, which is how a recompute knows nothing changed (the position cannot be read from a Revit railing). A type change keeps the ids; a position change or a changed set recreates the railings.
 - The output is **not tracked**: the railings belong to the stairs and are deleted with it. Removing the component or switching its `Stairs` input leaves the railings on the old stairs.
 - Railings you edit by hand (offset from path, retype) are overwritten when the set is recreated. Message `<n> railings`; `no stairs` when the input is empty.
-### Split Pipe Curves (SplitPC)
+
+### Split Pipe Curves (`SplitPC`)
 
 | Input | Description |
 | --- | --- |
@@ -348,7 +349,7 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 - Add Pipe Connection keeps only fittings it created itself. On the first solve over pipes that already have fittings (made in Revit or by another component), those fittings are deleted and recreated from the pipe type's Routing Preferences families.
 - Plugin errors on load: if the components do not appear, check the file is in `Libraries-Inside-Revit-2026\DID-RirKit` and not in `Libraries`.
 - Deleting a floor strip deletes the railing hosted on it; the Railing component moves the railing to the new strip before removing the old one.
-- Stairs: Revit refuses the automatic landing between two lines that meet corner to corner at 90 degrees (leave a gap); `StairsEditScope` cannot start inside an open RIR transaction, so after the first item of a solve (or after an upstream RIR writer) the stairs is made one solve later, with the message `waiting for Revit...`; Position `Stringer` was verified on the factory only, not through the component.
+- Stairs: Revit refuses the automatic landing between two lines that meet corner to corner at 90 degrees (leave a gap); `StairsEditScope` cannot start inside an open RIR transaction, so after the first item of a solve (or after an upstream RIR writer) the stairs is made one solve later, with the message `waiting for Revit...`; Position `Stringer` was verified on the factory only, not through the component; the `S-Rail` nickname is shared with Sloped Railing; deleting the component right after a deferred solve can leave an untracked pending stair (sub-second window).
 - Tested only on Revit 2026, RIR 1.35, Rhino 8.24.
 
 ## Tests
