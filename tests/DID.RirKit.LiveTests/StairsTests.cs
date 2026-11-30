@@ -14,7 +14,7 @@ public static class StairsTests
 {
     private const double MmPerFt = 304.8;
     private const double LevelHeightMm = 3000;
-    private const double BaseMm = 5000; // raised base so that level-relative vs absolute Z mistakes show up
+    private const double BaseMm = 0;
 
     private static double Ft(double mm) => mm / MmPerFt;
 
@@ -143,6 +143,22 @@ public static class StairsTests
         AssertTrue(r.LandingIds.Count == 1, $"expected 1 landing, got {r.LandingIds.Count}");
         var first = (StairsRun)doc.GetElement(r.RunIds[0]);
         AssertTrue(first.ActualRisersNumber == 6, $"first run has {first.ActualRisersNumber} risers, expected 6");
+        AssertReachesTop(doc, r, b, top);
+    }
+
+    /// <summary>Regression: a base level off the riser grid shifted landing runs by +62.5 mm (27 risers instead of 16); now rejected up front.
+    /// A single run at that level and a landing stair on a grid-aligned level (6 risers = 1125 mm) must work.</summary>
+    [LiveTest(NoTransaction = true)]
+    public static void Build_LandingAfterStep_RaisedBaseLevel(Document doc)
+    {
+        var (b5, top5) = MakeLevels(doc, baseMm: 5000);
+        AssertRejects(doc, Spec(doc, b5, top5, new[] { Line(0, 0, 7000, 0) }, new[] { 6 }), "landing stair on an off-grid base level");
+        AssertReachesTop(doc, StairsFactory.Build(doc, Spec(doc, b5, top5, new[] { Line(0, 0, 4000, 0) })), b5, top5);
+
+        var (b, top) = MakeLevels(doc, baseMm: 1125);
+        var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Line(0, 0, 7000, 0) }, new[] { 6 }));
+        AssertTrue(r.RunIds.Count == 2 && r.LandingIds.Count == 1, "expected 2 runs and 1 landing");
+        AssertTrue(((StairsRun)doc.GetElement(r.RunIds[0])).ActualRisersNumber == 6, "first run risers");
         AssertReachesTop(doc, r, b, top);
     }
 

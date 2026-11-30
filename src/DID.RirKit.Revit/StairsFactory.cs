@@ -113,6 +113,18 @@ public static class StairsFactory
             if (plan.Pieces[i].Risers < 2)
                 throw new ArgumentException($"Run piece {i + 1} would have {plan.Pieces[i].Risers} riser(s); a run needs at least 2 (move the landing step or use fewer curves).");
 
+        // Measured (tests/live/stairs-spike.md was done with a base level at 0): when run elevations are set (stairs with landings), Revit rounds them
+        // to the nearest multiple of the riser height counted from project zero (base 5000 -> 5062.5, 4000 -> 3937.5 and an error). Only grid-aligned base levels are exact.
+        if (plan.Pieces.Count > 1)
+        {
+            var h = rise / risers;
+            var grid = baseLevel.Elevation / h;
+            var offMm = Math.Abs(grid - Math.Round(grid)) * h * 304.8;
+            if (offMm > 1.0)
+                throw new ArgumentException($"Stairs with landings need the base level elevation ({baseLevel.Elevation * 304.8:0.#} mm) to be a multiple of the riser height ({h * 304.8:0.###} mm), " +
+                    $"because Revit snaps run elevations to that grid (nearest: {Math.Round(grid) * h * 304.8:0.#} mm). Use a stair without landing, or a base level on that grid.");
+        }
+
         return new Prepared(baseLevel, topLevel, type, risers, rise / risers, type.MinTreadDepth, plan);
     }
 
@@ -135,9 +147,7 @@ public static class StairsFactory
             stairsId = scope.Start(spec.BaseLevelId, spec.TopLevelId);
             using (var t = new Transaction(doc, "DID Stairs runs"))
             {
-                var opts = t.GetFailureHandlingOptions();
-                opts.SetFailuresPreprocessor(pre);
-                t.SetFailureHandlingOptions(opts);
+                Guard(t, pre);
                 t.Start();
                 try
                 {
@@ -174,9 +184,7 @@ public static class StairsFactory
                 throw new InvalidOperationException("Revit rolled the stairs back" + (pre.Warnings.Count > 0 ? ": " + string.Join("; ", pre.Warnings) : "."));
             using (var t = new Transaction(doc, "DID Stairs source"))
             {
-                var opts = t.GetFailureHandlingOptions();
-                opts.SetFailuresPreprocessor(pre);
-                t.SetFailureHandlingOptions(opts);
+                Guard(t, pre);
                 t.Start();
                 StairsSource.Write(built, spec.Signature);
                 t.Commit();
@@ -195,12 +203,24 @@ public static class StairsFactory
         }
     }
 
+    /// <summary>Failure handling for every transaction the factory opens: warnings are deleted, errors roll back, and no modal dialog may show
+    /// (the journal showed an error dialog "Top elevation of the run should not be less than Extend Below Base" that froze Revit).</summary>
+    private static void Guard(Transaction t, IFailuresPreprocessor pre)
+    {
+        var opts = t.GetFailureHandlingOptions();
+        opts.SetFailuresPreprocessor(pre);
+        opts.SetForcedModalHandling(false);
+        opts.SetClearAfterRollback(true);
+        t.SetFailureHandlingOptions(opts);
+    }
+
     private static void RemoveQuietly(Document doc, ElementId? stairsId)
     {
         if (stairsId is null || doc.GetElement(stairsId) is null) return;
         try
         {
             using var t = new Transaction(doc, "DID Stairs cleanup");
+            Guard(t, new StairsFailuresPreprocessor());
             t.Start();
             doc.Delete(stairsId);
             t.Commit();
@@ -247,17 +267,8 @@ public static class StairsFactory
         for (var i = runs.Count - 1; i >= 0; i--)
         {
             var piece = prep.Plan.Pieces[i];
-            // Measured with a base level at 5000 mm: the BaseElevation/TopElevation properties snap to a riser grid measured from
-            // project zero (+62.5 mm shift, wrong risers). The "Relative Base/Top Height" parameters are relative to the stair's base level and exact.
-            SetRelative(runs[i], BuiltInParameter.STAIRS_RUN_TOP_ELEVATION, (piece.RiserOffset + piece.Risers) * prep.RiserHeight);
-            SetRelative(runs[i], BuiltInParameter.STAIRS_RUN_BOTTOM_ELEVATION, piece.RiserOffset * prep.RiserHeight);
+            runs[i].TopElevation = prep.Base.Elevation + (piece.RiserOffset + piece.Risers) * prep.RiserHeight;
+            runs[i].BaseElevation = prep.Base.Elevation + piece.RiserOffset * prep.RiserHeight;
         }
-    }
-
-    private static void SetRelative(StairsRun run, BuiltInParameter bip, double feet)
-    {
-        var p = run.get_Parameter(bip);
-        if (p is null || p.IsReadOnly || !p.Set(feet))
-            throw new InvalidOperationException($"Cannot set run parameter {bip}.");
     }
 }
