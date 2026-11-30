@@ -89,3 +89,10 @@ Run length rule: length = (risers - 1) * treadDepth (always an exact multiple of
 Railing API: Railing.Create(Document doc, ElementId stairsId, ElementId railingTypeId, RailingPlacementPosition position) : ICollection<ElementId>, after deleting the stair's default associated railings
 Commit signature: StairsEditScope.Commit(IFailuresPreprocessor) with a non-null preprocessor that calls DeleteWarning (never Commit(null))
 Go/No-go: GO
+
+## Addendum (Task 4 fix round 1): run elevations with a non-zero base level
+Measured with base levels 5000, 3500, 3750, 4000 mm (spike only used 0):
+- `StairsRun.BaseElevation/TopElevation` getters are relative to the stair's base level. Setting them afterwards is unreliable: values are rounded to a riser-height grid from project zero (base 5000 -> 5062.5; 4000 -> 3937.5, sometimes "bottom of run lower than bottom of stairs"), and tops below the level elevation are rejected ("topElevation is less than the extension below base"). The "Relative Base/Top Height" parameters fail the same way and post an ERROR dialog at transaction end (journal: "Top elevation of the run should not be less than value of Extend Below Base"), so always use ForcedModalHandling(false) + the preprocessor.
+- What works: do NOT set elevations. Create each run with its path at Z = base level elevation + (risers before the run) * riserHeight (arc centre likewise): the run then gets base/top relative to the level by itself and `CreateAutomaticLanding` works. A straight path at Z = 0 is rejected when the level is not at 0. This supersedes the "set run2.Top, run2.Base, run1.Top" recipe above.
+- Spiral runs' bounding boxes reach ~448 mm below the base level (curved soffit); straight runs do not.
+- Follow-up idea if run creation ever needs explicit elevations: `StairsRun.CreateSketchedRun(doc, stairsId, baseElevation, ...)` takes a baseElevation argument (not measured).

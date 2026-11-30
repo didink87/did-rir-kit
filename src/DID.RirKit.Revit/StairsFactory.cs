@@ -9,7 +9,7 @@ namespace DID.RirKit.Revit;
 
 /// <summary>
 /// Everything needed to build one stair. All lengths are internal feet. Run points are absolute model coordinates;
-/// only X/Y are used (curves are plan-projected; runs are created at the base level's elevation).
+/// only X/Y are used (curves are plan-projected; each run's path is placed at base level + its riser offset, which sets its elevations).
 /// </summary>
 public sealed record StairsSpec(ElementId BaseLevelId, ElementId TopLevelId, ElementId TypeId, double Width,
     IReadOnlyList<StairRunInput> Runs, IReadOnlyList<int> LandingAfterSteps, double LandingDepth,
@@ -52,7 +52,7 @@ internal sealed class StairsFailuresPreprocessor : IFailuresPreprocessor
 /// </summary>
 public static class StairsFactory
 {
-    /// <summary>Test hook: runs inside the run transaction after all runs exist (may throw or edit runs). Null in production.</summary>
+    /// <summary>Test-only hook (null in production, not thread-safe: tests run one at a time on the Revit thread): runs inside the run transaction after all runs exist.</summary>
     internal static Action<Document, IList<StairsRun>>? AfterRunsHook;
 
     private sealed record Prepared(Level Base, Level Top, StairsType Type, int Risers, double RiserHeight, double TreadDepth, StairPlan Plan);
@@ -113,18 +113,6 @@ public static class StairsFactory
             if (plan.Pieces[i].Risers < 2)
                 throw new ArgumentException($"Run piece {i + 1} would have {plan.Pieces[i].Risers} riser(s); a run needs at least 2 (move the landing step or use fewer curves).");
 
-        // Measured (tests/live/stairs-spike.md was done with a base level at 0): when run elevations are set (stairs with landings), Revit rounds them
-        // to the nearest multiple of the riser height counted from project zero (base 5000 -> 5062.5, 4000 -> 3937.5 and an error). Only grid-aligned base levels are exact.
-        if (plan.Pieces.Count > 1)
-        {
-            var h = rise / risers;
-            var grid = baseLevel.Elevation / h;
-            var offMm = Math.Abs(grid - Math.Round(grid)) * h * 304.8;
-            if (offMm > 1.0)
-                throw new ArgumentException($"Stairs with landings need the base level elevation ({baseLevel.Elevation * 304.8:0.#} mm) to be a multiple of the riser height ({h * 304.8:0.###} mm), " +
-                    $"because Revit snaps run elevations to that grid (nearest: {Math.Round(grid) * h * 304.8:0.#} mm). Use a stair without landing, or a base level on that grid.");
-        }
-
         return new Prepared(baseLevel, topLevel, type, risers, rise / risers, type.MinTreadDepth, plan);
     }
 
@@ -140,7 +128,6 @@ public static class StairsFactory
         var runIds = new List<ElementId>();
         var landingIds = new List<ElementId>();
         ElementId? stairsId = null;
-        var committed = false;
         using var scope = new StairsEditScope(doc, "DID Stairs");
         try
         {
@@ -155,11 +142,10 @@ public static class StairsFactory
                     if (stairs.GetTypeId() != spec.TypeId) stairs.ChangeTypeId(spec.TypeId);
                     var runs = CreateRuns(doc, stairsId, spec, prep);
                     foreach (var r in runs) runIds.Add(r.Id);
-                    SetElevations(runs, prep);
                     AfterRunsHook?.Invoke(doc, runs);
                     foreach (var p in prep.Plan.LandingAfterPiece)
                         landingIds.AddRange(StairsLanding.CreateAutomaticLanding(doc, runs[p].Id, runs[p + 1].Id));
-                    t.Commit();
+                    RequireCommitted(t.Commit(), "runs", pre);
                 }
                 catch
                 {
@@ -168,12 +154,10 @@ public static class StairsFactory
                 }
             }
             scope.Commit(pre);
-            committed = true;
         }
         catch (Exception ex)
         {
             if (scope.IsActive) scope.Cancel();
-            if (committed) RemoveQuietly(doc, stairsId);
             var detail = pre.Warnings.Count > 0 ? " [" + string.Join("; ", pre.Warnings) + "]" : "";
             throw new InvalidOperationException("Stairs build failed: " + ex.Message + detail, ex);
         }
@@ -187,7 +171,7 @@ public static class StairsFactory
                 Guard(t, pre);
                 t.Start();
                 StairsSource.Write(built, spec.Signature);
-                t.Commit();
+                RequireCommitted(t.Commit(), "source", pre);
             }
 
             var notes = new List<string>(pre.Warnings);
@@ -214,6 +198,12 @@ public static class StairsFactory
         t.SetFailureHandlingOptions(opts);
     }
 
+    private static void RequireCommitted(TransactionStatus status, string what, StairsFailuresPreprocessor pre)
+    {
+        if (status != TransactionStatus.Committed)
+            throw new InvalidOperationException($"Revit rolled back the stairs {what} transaction ({status})" + (pre.Warnings.Count > 0 ? ": " + string.Join("; ", pre.Warnings) : "."));
+    }
+
     private static void RemoveQuietly(Document doc, ElementId? stairsId)
     {
         if (stairsId is null || doc.GetElement(stairsId) is null) return;
@@ -230,10 +220,13 @@ public static class StairsFactory
 
     private static List<StairsRun> CreateRuns(Document doc, ElementId stairsId, StairsSpec spec, Prepared prep)
     {
-        var z = prep.Base.Elevation;
         var runs = new List<StairsRun>();
         foreach (var piece in prep.Plan.Pieces)
         {
+            // Measured at base levels 5000/3500/3750 mm: a run created with its path at base level + RiserOffset * riserHeight gets exactly the right
+            // base/top elevation (relative to the base level) by itself. Setting Base/TopElevation afterwards is NOT needed and misbehaves (rounds to a
+            // riser grid from project zero, and rejects values below the level elevation). Straight paths must lie at that Z (Z = 0 is rejected).
+            var z = prep.Base.Elevation + piece.RiserOffset * prep.RiserHeight;
             var input = spec.Runs[piece.CurveIndex];
             StairsRun run;
             if (input.Kind == RunKind.Line)
@@ -258,17 +251,5 @@ public static class StairsFactory
             runs.Add(run);
         }
         return runs;
-    }
-
-    // Spike order: upper run Top then Base, the run below gets its Top last. Done top-down over all runs.
-    private static void SetElevations(IList<StairsRun> runs, Prepared prep)
-    {
-        if (runs.Count < 2) return;
-        for (var i = runs.Count - 1; i >= 0; i--)
-        {
-            var piece = prep.Plan.Pieces[i];
-            runs[i].TopElevation = prep.Base.Elevation + (piece.RiserOffset + piece.Risers) * prep.RiserHeight;
-            runs[i].BaseElevation = prep.Base.Elevation + piece.RiserOffset * prep.RiserHeight;
-        }
     }
 }

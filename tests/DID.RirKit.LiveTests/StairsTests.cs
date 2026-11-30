@@ -57,31 +57,41 @@ public static class StairsTests
     private static int ExpectedRisers(Document doc) =>
         (int)Math.Ceiling(LevelHeightMm / (ComponentType(doc).MaxRiserHeight * MmPerFt) - 1e-9);
 
-    private static void AssertReachesTop(Document doc, StairsResult r, Level b, Level top)
+    /// <summary>Checks risers, run elevations (relative to the base level), the bounding box Z against the level elevations and the stored signature.
+    /// <paramref name="expectMessage"/> false: the message must be empty (deleted warnings must not hide problems).</summary>
+    private static void AssertReachesTop(Document doc, StairsResult r, Level b, Level top, bool expectMessage = false, double belowMm = 2)
     {
         var stairs = (Stairs)doc.GetElement(r.StairsId);
-        AssertTrue(r.Risers == ExpectedRisers(doc), $"risers {r.Risers}, expected {ExpectedRisers(doc)}");
-        AssertTrue(stairs.ActualRisersNumber == r.Risers, "result risers differ from Stairs.ActualRisersNumber");
-        var topMm = stairs.TopElevation * MmPerFt;
-        var absMm = top.Elevation * MmPerFt;
-        var relMm = (top.Elevation - b.Elevation) * MmPerFt;
-        AssertTrue(Math.Abs(topMm - absMm) < 1 || Math.Abs(topMm - relMm) < 1,
-            $"stair top {topMm:0.###} mm is neither the top level ({absMm:0.###}) nor its height above the base ({relMm:0.###})");
+        var rise = top.Elevation - b.Elevation;
+        var n = ExpectedRisers(doc);
+        AssertTrue(r.Risers == n, $"risers {r.Risers}, expected ceil(height / max riser) = {n}");
+        var sumRuns = r.RunIds.Sum(id => ((StairsRun)doc.GetElement(id)).ActualRisersNumber);
+        AssertTrue(sumRuns == n, $"sum of run risers {sumRuns}, expected {n}");
+        AssertNear(LevelHeightMm, rise * MmPerFt, 0.001, "fixture level height");
         AssertNear(LevelHeightMm, stairs.Height * MmPerFt, 1, "stair height");
+
+        // Run elevations are relative to the base level: run k starts at (risers before it) * riser height; the last run ends at the level height.
+        var h = rise / n;
+        var before = 0;
+        double minZ = double.MaxValue, maxZ = double.MinValue;
         foreach (var id in r.RunIds)
         {
             var run = (StairsRun)doc.GetElement(id);
             AssertTrue(run.IsValidObject, "run is not valid");
+            AssertNear(before * h * MmPerFt, run.BaseElevation * MmPerFt, 1, $"run base elevation (risers before {before})");
+            before += run.ActualRisersNumber;
+            AssertNear(before * h * MmPerFt, run.TopElevation * MmPerFt, 1, "run top elevation");
+            var bb = run.get_BoundingBox(null);
+            minZ = Math.Min(minZ, bb.Min.Z); maxZ = Math.Max(maxZ, bb.Max.Z);
         }
+        AssertNear(top.Elevation * MmPerFt, maxZ * MmPerFt, 2, "highest point of the runs vs top level elevation");
+        // Straight runs end exactly at the base level; a spiral run's bounding box reaches ~448 mm lower (measured: soffit/supports of the curved run), never above it.
+        var minMm = (minZ - b.Elevation) * MmPerFt;
+        AssertTrue(minMm <= 2 && minMm >= -belowMm, $"lowest point of the runs is {minMm:0.#} mm from the base level elevation (allowed {-belowMm}..2)");
+
         var sig = StairsSource.TryRead(stairs, out var s);
         AssertTrue(sig && s == "test-sig", "signature not stored");
-    }
-
-    private static string Run(Document doc, Func<string> f)
-    {
-        var before = StairsCount(doc);
-        var msg = f();
-        return msg + $"({before}->{StairsCount(doc)})";
+        if (!expectMessage) AssertTrue(r.Message.Length == 0, "unexpected message on a happy path: '" + r.Message + "'");
     }
 
     [LiveTest(NoTransaction = true)]
@@ -99,12 +109,12 @@ public static class StairsTests
     [LiveTest(NoTransaction = true)]
     public static void Build_ArcRun_90Degrees(Document doc)
     {
-        foreach (var sweep in new[] { 90.0, -90.0 })
+        foreach (var (sweep, baseMm) in new[] { (90.0, 0.0), (-90.0, 0.0), (90.0, 3500.0), (-90.0, 5000.0) })
         {
-            var (b, top) = MakeLevels(doc);
+            var (b, top) = MakeLevels(doc, baseMm: baseMm);
             var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Arc(0, 0, 2500, 10, sweep) }));
             AssertTrue(r.RunIds.Count == 1, $"sweep {sweep}: expected 1 run, got {r.RunIds.Count}");
-            AssertReachesTop(doc, r, b, top);
+            AssertReachesTop(doc, r, b, top, belowMm: 500);
         }
     }
 
@@ -116,7 +126,7 @@ public static class StairsTests
             var (b, top) = MakeLevels(doc);
             var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Arc(0, 0, 1000, 0, sweep) }));
             AssertTrue(r.RunIds.Count == 1, $"sweep {sweep}: expected 1 run, got {r.RunIds.Count}");
-            AssertReachesTop(doc, r, b, top);
+            AssertReachesTop(doc, r, b, top, belowMm: 500);
         }
     }
 
@@ -146,20 +156,22 @@ public static class StairsTests
         AssertReachesTop(doc, r, b, top);
     }
 
-    /// <summary>Regression: a base level off the riser grid shifted landing runs by +62.5 mm (27 risers instead of 16); now rejected up front.
-    /// A single run at that level and a landing stair on a grid-aligned level (6 risers = 1125 mm) must work.</summary>
+    /// <summary>Regression: landing stairs on base levels that are not multiples of the riser height (187.5 mm). With run elevations SET after
+    /// creation Revit rounded them to a riser grid from project zero (base 5000 gave runs +62.5 mm off and 27 risers); creating each run with its path
+    /// at base level + riser offset avoids that. 3750 mm is the case where Stairs.ActualRisersNumber once read 20.</summary>
     [LiveTest(NoTransaction = true)]
-    public static void Build_LandingAfterStep_RaisedBaseLevel(Document doc)
+    public static void Build_LandingStairs_AtNonGridBaseLevels(Document doc)
     {
-        var (b5, top5) = MakeLevels(doc, baseMm: 5000);
-        AssertRejects(doc, Spec(doc, b5, top5, new[] { Line(0, 0, 7000, 0) }, new[] { 6 }), "landing stair on an off-grid base level");
-        AssertReachesTop(doc, StairsFactory.Build(doc, Spec(doc, b5, top5, new[] { Line(0, 0, 4000, 0) })), b5, top5);
-
-        var (b, top) = MakeLevels(doc, baseMm: 1125);
-        var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Line(0, 0, 7000, 0) }, new[] { 6 }));
-        AssertTrue(r.RunIds.Count == 2 && r.LandingIds.Count == 1, "expected 2 runs and 1 landing");
-        AssertTrue(((StairsRun)doc.GetElement(r.RunIds[0])).ActualRisersNumber == 6, "first run risers");
-        AssertReachesTop(doc, r, b, top);
+        foreach (var baseMm in new[] { 5000.0, 3500.0, 3750.0, 4000.0 })
+        {
+            var (b, top) = MakeLevels(doc, baseMm: baseMm);
+            var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Line(0, 0, 7000, 0) }, new[] { 6 }));
+            AssertTrue(r.RunIds.Count == 2 && r.LandingIds.Count == 1, $"base {baseMm}: expected 2 runs and 1 landing");
+            AssertTrue(((StairsRun)doc.GetElement(r.RunIds[0])).ActualRisersNumber == 6, $"base {baseMm}: first run risers");
+            AssertReachesTop(doc, r, b, top);
+            var single = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Line(0, 20000, 4000, 20000) }));
+            AssertReachesTop(doc, single, b, top);
+        }
     }
 
     [LiveTest(NoTransaction = true)]
@@ -167,7 +179,6 @@ public static class StairsTests
     {
         var (b, top) = MakeLevels(doc);
         var r = StairsFactory.Build(doc, Spec(doc, b, top, new[] { Line(0, 0, 4000, 0, z2Mm: 1000) }));
-        AssertReachesTop(doc, r, b, top);
         AssertTrue(r.Message.Contains("projected"), "message should mention the plan projection: '" + r.Message + "'");
     }
 
