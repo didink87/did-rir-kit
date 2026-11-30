@@ -109,14 +109,11 @@ public static class StairsTests
             using (var t = new Transaction(doc, "offset elevation base"))
             {
                 t.Start();
-                var basePoint = BasePoint.GetProjectBasePoint(doc);
-                if (basePoint.Pinned) basePoint.Pinned = false;
-                ((LevelType)doc.GetElement(b.GetTypeId())).get_Parameter(BuiltInParameter.LEVEL_RELATIVE_BASE_TYPE)?.Set(0); // Project Base Point
-                ElementTransformUtils.MoveElement(doc, basePoint.Id, new XYZ(0, 0, Ft(1000)));
-                doc.Regenerate();
+                OffsetElevationBase(doc, b, Ft(1000)); // idempotent: exactly 1000 mm in every case
                 t.Commit();
             }
-            AssertTrue(Math.Abs(b.ProjectElevation - b.Elevation) * MmPerFt > 500, c.Name + $": fixture did not offset Elevation (offset {(b.ProjectElevation - b.Elevation) * MmPerFt:0.#} mm)");
+            AssertNear(1000, (b.ProjectElevation - b.Elevation) * MmPerFt, 0.5, c.Name + ": elevation base offset");
+            AssertNear(1000, (top.ProjectElevation - top.Elevation) * MmPerFt, 0.5, c.Name + ": top level elevation base offset");
             var r = StairsFactory.Build(doc, StairSpec(doc, b, top, c.Runs()));
             AssertReachesTop(doc, r, b, top, belowMm: c.Name == "arc" ? 500 : 2);
         }
@@ -389,7 +386,7 @@ public static class StairsTests
         var expect = (int)Math.Ceiling(4500 / (ComponentType(doc).MaxRiserHeight * MmPerFt) - 1e-9);
         AssertTrue(u.Risers == expect && stairs.ActualRisersNumber == expect, $"risers {u.Risers}/{stairs.ActualRisersNumber}, expected {expect} (path {StairsFactory.LastUpdatePath}: {u.Message})");
         AssertNear(4500, stairs.Height * MmPerFt, 1, "stair height");
-        AssertNear(4500, stairs.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM) is { } p ? (doc.GetElement(p.AsElementId()) as Level)!.Elevation * MmPerFt : -1, 0.001, "top level of the stair");
+        AssertNear(4500, stairs.get_Parameter(BuiltInParameter.STAIRS_TOP_LEVEL_PARAM) is { } p ? (doc.GetElement(p.AsElementId()) as Level)!.ProjectElevation * MmPerFt : -1, 0.001, "top level of the stair");
         AssertNoOrphans(doc, u, 1);
         AssertTrue(StairsFactory.LastUpdatePath == "in-place" && u.StairsId == oldId, "top level change not in place: " + StairsFactory.LastUpdatePath + " " + u.Message);
     }

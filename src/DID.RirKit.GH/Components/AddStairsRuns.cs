@@ -217,6 +217,7 @@ public class AddStairsRuns : ElementTrackerComponent
     protected override void BeforeSolveInstance()
     {
         solved.Clear();
+        Message = string.Empty; // per solve; per-iteration messages below still accumulate within it
         base.BeforeSolveInstance();
     }
 
@@ -441,7 +442,7 @@ public class AddStairsRuns : ElementTrackerComponent
 
     void Defer(ARDB.Document document, int iteration, ARDB.ElementId? oldId, StairsSpec spec)
     {
-        // InvalidOperationException, not RuntimeException: failing safe keeps the old stair (Fail turns it into a RuntimeException, which keeps the old stair with a warning, but this failure is not about the input).
+        // Not an input error: Fail maps this exception to a RuntimeException, which keeps the old stair and shows a warning.
         var enqueue = SimulateNoEnqueue ? null : EnqueueIdlingAction.Value;
         if (enqueue is null)
             throw new InvalidOperationException("Revit has an open transaction and the stairs cannot be made now (RIR's idle queue was not found). Recompute the solution.");

@@ -49,7 +49,7 @@ public static class NoTransactionTests
         using (var t = new Transaction(doc, "test level"))
         {
             t.Start();
-            var top = Level.Create(doc, l1.Elevation + 3000 / Mm);
+            var top = Level.Create(doc, l1.ProjectElevation + 3000 / Mm);
             topId = top.Id;
             t.Commit();
         }
@@ -64,7 +64,7 @@ public static class NoTransactionTests
                 t.Start();
                 // 16 risers of 187.5 mm = 15 treads of 250 mm = 3750 mm of run (see tests/live/stairs-spike.md, Run length rule).
                 var run = StairsRun.CreateStraightRun(doc, stairsId,
-                    Line.CreateBound(new XYZ(0, 0, l1.Elevation), new XYZ(3750 / Mm, 0, l1.Elevation)), StairsRunJustification.Center);
+                    Line.CreateBound(new XYZ(0, 0, l1.ProjectElevation), new XYZ(3750 / Mm, 0, l1.ProjectElevation)), StairsRunJustification.Center);
                 run.ActualRunWidth = 1000 / Mm;
                 t.Commit();
             }

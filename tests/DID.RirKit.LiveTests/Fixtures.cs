@@ -31,9 +31,9 @@ public static class Fixtures
     }
 
     /// <summary>
-    /// Moves the Project Base Point up by <paramref name="feet"/> so that, for levels whose type uses
-    /// Elevation Base = Project Base Point, Level.Elevation no longer equals Level.ProjectElevation.
-    /// Asserts the setup worked on <paramref name="level"/>. Rolled back with the test's SubTransaction.
+    /// Makes <paramref name="level"/>'s ProjectElevation - Elevation exactly <paramref name="feet"/> (levels whose type uses
+    /// Elevation Base = Project Base Point): sets that base on the level type, then moves the Project Base Point by the
+    /// difference to the offset measured now, so repeated calls do not accumulate. Needs an open transaction; asserts the result.
     /// </summary>
     public static void OffsetElevationBase(Document doc, Level level, double feet)
     {
@@ -41,10 +41,12 @@ public static class Fixtures
         if (basePoint.Pinned) basePoint.Pinned = false;
         var levelType = (LevelType)doc.GetElement(level.GetTypeId());
         levelType.get_Parameter(BuiltInParameter.LEVEL_RELATIVE_BASE_TYPE)?.Set(0); // 0 = Project Base Point
-        ElementTransformUtils.MoveElement(doc, basePoint.Id, new XYZ(0, 0, feet));
+        doc.Regenerate();
+        var delta = feet - (level.ProjectElevation - level.Elevation);
+        if (Math.Abs(delta) > 1e-9) ElementTransformUtils.MoveElement(doc, basePoint.Id, new XYZ(0, 0, delta));
         doc.Regenerate();
         var offset = (level.ProjectElevation - level.Elevation) * MmPerFoot;
-        if (Math.Abs(offset - feet * MmPerFoot) > 1.0)
+        if (Math.Abs(offset - feet * MmPerFoot) > 0.5)
             throw new LiveAssertException($"setup: elevation base offset is {offset:0.#} mm, expected {feet * MmPerFoot:0.#} mm");
     }
 
