@@ -187,6 +187,143 @@ public static class StairsFactory
         }
     }
 
+    /// <summary>Test-only: which path the last <see cref="Update"/> took ("none", "unpinned", "in-place", "rebuild").</summary>
+    internal static string? LastUpdatePath;
+
+    /// <summary>True when the stair is valid and its stored signature equals the spec's signature.</summary>
+    public static bool IsUpToDate(Stairs stairs, StairsSpec spec)
+    {
+        if (stairs is null || spec is null || !stairs.IsValidObject) return false;
+        return StairsSource.TryRead(stairs, out var sig) && sig == spec.Signature;
+    }
+
+    /// <summary>
+    /// Brings <paramref name="existing"/> in line with <paramref name="spec"/>. Same precondition as <see cref="Build"/> (no open transaction).
+    /// Up to date: returned as is (path "none"). Not pinned: returned untouched with an explanatory Message (path "unpinned").
+    /// Otherwise path "in-place": <c>StairsEditScope.Start(existing.Id)</c>, the new runs and landings are created, the old ones deleted, type and
+    /// base/top level set when they differ; the stair keeps its ElementId (and its railings, see stairs-spike.md). If that fails (scope cancelled,
+    /// nothing changed) the path is "rebuild": <see cref="Build"/> a new stair, then delete the old one (new ElementId, railings reset to Revit defaults).
+    /// Measured live (Project1): radius, width, landing add/move/remove, top level (STAIRS_TOP_LEVEL_PARAM) and type changes ALL work in place (same ElementId,
+    /// same 2 default railings, no orphan runs/landings). The rebuild path is a safety net not reached by any tested change kind.
+    /// The signature is always written after success. Validation errors (ArgumentException) are thrown before anything is touched.
+    /// </summary>
+    public static StairsResult Update(Document doc, Stairs existing, StairsSpec spec)
+    {
+        if (existing is null) throw new ArgumentNullException(nameof(existing));
+        var prep = Prepare(doc, spec);
+        if (IsUpToDate(existing, spec))
+        {
+            LastUpdatePath = "none";
+            return Describe(doc, existing, "");
+        }
+        if (!existing.Pinned)
+        {
+            LastUpdatePath = "unpinned";
+            return Describe(doc, existing, "The stairs is not pinned (the user moved or unpinned it), so it was left unchanged.");
+        }
+        if (doc.IsModifiable)
+            throw new InvalidOperationException("A transaction is open; a stairs edit scope cannot start. Use StairsScopeRunner (strategy B) or defer (fallback C).");
+
+        try
+        {
+            var r = UpdateInPlace(doc, existing, spec, prep);
+            LastUpdatePath = "in-place";
+            return r;
+        }
+        catch (Exception ex) when (ex is not ArgumentException)
+        {
+            var inPlaceError = ex.Message;
+            var oldId = existing.Id;
+            var built = Build(doc, spec);
+            DeleteOld(doc, oldId);
+            LastUpdatePath = "rebuild";
+            return built with { Message = Join(built.Message, "Updated by rebuilding (in-place edit failed: " + inPlaceError + ")") };
+        }
+    }
+
+    private static string Join(string a, string b) => a.Length == 0 ? b : b.Length == 0 ? a : a + "; " + b;
+
+    private static StairsResult Describe(Document doc, Stairs s, string message) =>
+        new(s.Id, s.GetStairsRuns().ToList(), s.GetStairsLandings().ToList(), s.ActualRisersNumber, message);
+
+    private static void DeleteOld(Document doc, ElementId id)
+    {
+        if (doc.GetElement(id) is null) return;
+        using var t = new Transaction(doc, "DID Stairs delete old");
+        Guard(t, new StairsFailuresPreprocessor());
+        t.Start();
+        doc.Delete(id);
+        if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("The old stairs could not be deleted.");
+    }
+
+    private static StairsResult UpdateInPlace(Document doc, Stairs existing, StairsSpec spec, Prepared prep)
+    {
+        var pre = new StairsFailuresPreprocessor();
+        var stairsId = existing.Id;
+        var runIds = new List<ElementId>();
+        var landingIds = new List<ElementId>();
+        using var scope = new StairsEditScope(doc, "DID Stairs update");
+        try
+        {
+            if (scope.Start(stairsId) != stairsId) throw new InvalidOperationException("Edit scope returned a different stairs id.");
+            using (var t = new Transaction(doc, "DID Stairs update runs"))
+            {
+                Guard(t, pre);
+                t.Start();
+                try
+                {
+                    var stairs = (Stairs)doc.GetElement(stairsId);
+                    var oldRuns = stairs.GetStairsRuns().ToList();
+                    var oldLandings = stairs.GetStairsLandings().ToList();
+                    SetLevel(stairs, BuiltInParameter.STAIRS_BASE_LEVEL_PARAM, spec.BaseLevelId);
+                    SetLevel(stairs, BuiltInParameter.STAIRS_TOP_LEVEL_PARAM, spec.TopLevelId);
+                    if (stairs.GetTypeId() != spec.TypeId) stairs.ChangeTypeId(spec.TypeId);
+                    var runs = CreateRuns(doc, stairsId, spec, prep);
+                    foreach (var r in runs) runIds.Add(r.Id);
+                    foreach (var p in prep.Plan.LandingAfterPiece)
+                        landingIds.AddRange(StairsLanding.CreateAutomaticLanding(doc, runs[p].Id, runs[p + 1].Id));
+                    foreach (var id in oldLandings) if (doc.GetElement(id) is not null) doc.Delete(id);
+                    foreach (var id in oldRuns) if (doc.GetElement(id) is not null) doc.Delete(id);
+                    RequireCommitted(t.Commit(), "update runs", pre);
+                }
+                catch
+                {
+                    if (t.HasStarted() && !t.HasEnded()) t.RollBack();
+                    throw;
+                }
+            }
+            scope.Commit(pre);
+        }
+        catch (Exception ex)
+        {
+            if (scope.IsActive) scope.Cancel();
+            var detail = pre.Warnings.Count > 0 ? " [" + string.Join("; ", pre.Warnings) + "]" : "";
+            throw new InvalidOperationException("Stairs in-place update failed: " + ex.Message + detail, ex);
+        }
+
+        if (doc.GetElement(stairsId) is not Stairs updated)
+            throw new InvalidOperationException("Revit rolled the stairs update back" + (pre.Warnings.Count > 0 ? ": " + string.Join("; ", pre.Warnings) : "."));
+        using (var t = new Transaction(doc, "DID Stairs source"))
+        {
+            Guard(t, pre);
+            t.Start();
+            StairsSource.Write(updated, spec.Signature);
+            RequireCommitted(t.Commit(), "source", pre);
+        }
+        var notes = new List<string>(pre.Warnings);
+        var tol = doc.Application.ShortCurveTolerance;
+        if (spec.Runs.Any(r => Math.Abs(r.End.Z - r.Start.Z) > tol))
+            notes.Add("Curves are not horizontal: they were projected onto the plan (Z ignored).");
+        return new StairsResult(stairsId, runIds, landingIds, updated.ActualRisersNumber, string.Join("; ", notes));
+    }
+
+    private static void SetLevel(Stairs stairs, BuiltInParameter bip, ElementId levelId)
+    {
+        var p = stairs.get_Parameter(bip) ?? throw new InvalidOperationException($"Stairs has no parameter {bip}.");
+        if (p.AsElementId() == levelId) return;
+        if (p.IsReadOnly || !p.Set(levelId)) throw new InvalidOperationException($"Could not change {bip}.");
+    }
+
     /// <summary>Failure handling for every transaction the factory opens: warnings are deleted, errors roll back, and no modal dialog may show
     /// (the journal showed an error dialog "Top elevation of the run should not be less than Extend Below Base" that froze Revit).</summary>
     private static void Guard(Transaction t, IFailuresPreprocessor pre)
