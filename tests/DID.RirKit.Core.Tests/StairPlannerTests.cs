@@ -97,3 +97,38 @@ public class StairPlannerTests
         Assert.Contains("too short", ex.Message);
     }
 }
+
+public class StairPlannerGuardTests
+{
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-250.0)]
+    [InlineData(double.NaN)]
+    public void Plan_RejectsBadTreadDepth(double tread) =>
+        Assert.Throws<StairPlanException>(() => StairPlanner.Plan(16, new[] { 4000.0 }, new int[0], tread, 1000));
+
+    [Theory]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    public void Plan_RejectsBadLandingDepth(double landing) =>
+        Assert.Throws<StairPlanException>(() => StairPlanner.Plan(16, new[] { 4000.0 }, new int[0], 250, landing));
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-5.0)]
+    [InlineData(double.NaN)]
+    public void Plan_RejectsBadCurveLength(double len) =>
+        Assert.Throws<StairPlanException>(() => StairPlanner.Plan(16, new[] { 4000.0, len }, new int[0], 250, 1000));
+
+    [Fact]
+    public void Plan_RejectsNoRisers() =>
+        Assert.Throws<StairPlanException>(() => StairPlanner.Plan(0, new[] { 4000.0 }, new int[0], 250, 1000));
+
+    [Fact]
+    public void TotalRisers_RejectsNonFiniteRise()
+    {
+        Assert.Throws<StairPlanException>(() => StairPlanner.TotalRisers(double.NaN, 190));
+        Assert.Throws<StairPlanException>(() => StairPlanner.TotalRisers(0, 190));
+        Assert.Throws<StairPlanException>(() => StairPlanner.TotalRisers(-3000, 190));
+    }
+}

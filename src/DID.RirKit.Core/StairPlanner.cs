@@ -23,7 +23,8 @@ public static class StairPlanner
 
     public static int TotalRisers(double rise, double maxRiser)
     {
-        if (maxRiser <= 0) throw new StairPlanException("Max riser height must be positive.");
+        if (!(maxRiser > 0)) throw new StairPlanException("Max riser height must be positive.");
+        if (!(rise > 0) || double.IsInfinity(rise)) throw new StairPlanException("Level height must be a positive number.");
         return Math.Max(1, (int)Math.Ceiling(rise / maxRiser - 1e-9));
     }
 
@@ -62,6 +63,12 @@ public static class StairPlanner
     /// landings also sit between consecutive curves.</summary>
     public static StairPlan Plan(int totalRisers, IReadOnlyList<double> curveLengths, IReadOnlyList<int> landingAfterSteps, double treadDepth, double landingDepth)
     {
+        if (!(treadDepth > 0)) throw new StairPlanException("Tread depth must be positive.");
+        if (!(landingDepth >= 0)) throw new StairPlanException("Landing depth cannot be negative.");
+        if (totalRisers < 1) throw new StairPlanException("A stair needs at least 1 riser.");
+        for (var i = 0; i < curveLengths.Count; i++)
+            if (!(curveLengths[i] > 0) || double.IsInfinity(curveLengths[i]))
+                throw new StairPlanException($"Curve {i} has no usable length.");
         var risersPerCurve = DistributeRisers(totalRisers, curveLengths);
         var boundaries = new HashSet<int>();
         var acc = 0;
