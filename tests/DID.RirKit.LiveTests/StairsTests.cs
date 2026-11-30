@@ -369,13 +369,16 @@ public static class StairsTests
         var withLanding = Spec(doc, b, top, line, new[] { 6 }) with { Signature = "c" };
         var u1 = UpdateKeepsId(doc, a, withLanding, "add landing", 2);   // 1 run -> 2 runs + landing
         AssertTrue(((Stairs)doc.GetElement(u1.StairsId)).GetStairsLandings().Count == 1, "landing count after add");
+        var rail0 = Railings(doc);
         var r = StairsFactory.Update(doc, (Stairs)doc.GetElement(u1.StairsId), Spec(doc, b, top, line, new[] { 9 }) with { Signature = "d" });   // move landing
         AssertTrue(StairsFactory.LastUpdatePath == "in-place", "move landing: path " + StairsFactory.LastUpdatePath);
         AssertNoOrphans(doc, r, 2);
+        AssertTrue(Railings(doc) == rail0, $"railings after landing move {Railings(doc)}, before {rail0}");
         AssertTrue(((StairsRun)doc.GetElement(r.RunIds[0])).ActualRisersNumber == 9, "first run risers after moving landing");
         var r2 = StairsFactory.Update(doc, (Stairs)doc.GetElement(r.StairsId), a with { Signature = "e" });   // remove landing
         AssertTrue(StairsFactory.LastUpdatePath == "in-place", "remove landing: path " + StairsFactory.LastUpdatePath);
         AssertNoOrphans(doc, r2, 1);
+        AssertTrue(Railings(doc) == rail0, $"railings after landing removal {Railings(doc)}, before {rail0}");
         AssertTrue(((Stairs)doc.GetElement(r2.StairsId)).GetStairsLandings().Count == 0, "landing left after removal");
         AssertTrue(r2.Risers == ExpectedRisers(doc), "risers after removal " + r2.Risers);
     }
@@ -407,7 +410,9 @@ public static class StairsTests
         using (var t = new Transaction(doc, "dup type")) { t.Start(); type2 = baseType.Duplicate("DID test type 2").Id; t.Commit(); }
         var line = new[] { Line(0, 0, 4000, 0) };
         var r = BuildPinned(doc, Spec(doc, b, top, line) with { Signature = "a" });
+        var railBefore = Railings(doc);
         var u = StairsFactory.Update(doc, (Stairs)doc.GetElement(r.StairsId), Spec(doc, b, top, line) with { Signature = "c", TypeId = type2 });
+        AssertTrue(Railings(doc) == railBefore, $"railings after type change {Railings(doc)}, before {railBefore}");
         AssertTrue(((Stairs)doc.GetElement(u.StairsId)).GetTypeId() == type2, "type not changed (path " + StairsFactory.LastUpdatePath + ")");
         AssertTrue(StairsFactory.LastUpdatePath == "in-place" && u.StairsId == r.StairsId, "type change not in place: " + StairsFactory.LastUpdatePath + " " + u.Message);
         AssertNoOrphans(doc, u, 1);
@@ -420,14 +425,84 @@ public static class StairsTests
         var (b, top) = MakeLevels(doc);
         var line = new[] { Line(0, 0, 4000, 0) };
         var r = StairsFactory.Build(doc, Spec(doc, b, top, line) with { Signature = "a" });   // Build does not pin
+        var all = new FilteredElementCollector(doc).WhereElementIsNotElementType().GetElementCount();
         var u = StairsFactory.Update(doc, (Stairs)doc.GetElement(r.StairsId), Spec(doc, b, top, new[] { Line(0, 0, 5000, 0) }) with { Signature = "c" });
         AssertTrue(StairsFactory.LastUpdatePath == "unpinned", "path " + StairsFactory.LastUpdatePath);
         AssertTrue(u.StairsId == r.StairsId, "id changed");
         AssertTrue(Ids(u.RunIds) == Ids(r.RunIds), "runs changed on an unpinned stair");
         AssertTrue(u.Message.Contains("not pinned"), "message: '" + u.Message + "'");
+        AssertTrue(new FilteredElementCollector(doc).WhereElementIsNotElementType().GetElementCount() == all, "element count changed on an unpinned stair");
         var s = (Stairs)doc.GetElement(r.StairsId);
         AssertTrue(!StairsFactory.IsUpToDate(s, Spec(doc, b, top, line) with { Signature = "c" }), "IsUpToDate must be false");
         AssertTrue(StairsFactory.IsUpToDate(s, Spec(doc, b, top, line) with { Signature = "a" }), "signature must be unchanged");
+    }
+
+    [LiveTest(NoTransaction = true)]
+    public static void Update_BaseLevelChange_Rebuilds(Document doc)
+    {
+        var (b, top) = MakeLevels(doc);
+        var b2 = MakeLevels(doc, baseMm: 1000, heightMm: 2000).Base;   // base moves up, top stays (rise 3000 -> 2000)
+        var line = new[] { Line(0, 0, 9000, 0) };
+        var r = BuildPinned(doc, Spec(doc, b, top, line) with { Signature = "a" });
+        var u = StairsFactory.Update(doc, (Stairs)doc.GetElement(r.StairsId), Spec(doc, b2, top, line) with { Signature = "c" });
+        // Measured: changing the base level in the edit scope leaves the runs with a stale riser count (17 instead of 11); the post-commit
+        // verification catches it and Update takes the rebuild path (new id, pinned like the old one, old stair deleted).
+        AssertTrue(StairsFactory.LastUpdatePath == "rebuild" && u.StairsId != r.StairsId && doc.GetElement(r.StairsId) is null, "base change: path " + StairsFactory.LastUpdatePath + " " + u.Message);
+        AssertTrue(doc.GetElement(u.StairsId).Pinned, "rebuilt stairs not pinned");
+        var stairs = (Stairs)doc.GetElement(u.StairsId);
+        var expect = (int)Math.Ceiling(2000 / (ComponentType(doc).MaxRiserHeight * MmPerFt) - 1e-9);
+        AssertTrue(u.Risers == expect && stairs.ActualRisersNumber == expect, $"risers {u.Risers}/{stairs.ActualRisersNumber}, expected {expect}");
+        AssertTrue(stairs.get_Parameter(BuiltInParameter.STAIRS_BASE_LEVEL_PARAM).AsElementId() == b2.Id, "base level not changed");
+        AssertNear(2000, stairs.Height * MmPerFt, 1, "stair height");
+        AssertNoOrphans(doc, u, 1);
+    }
+
+    [LiveTest(NoTransaction = true)]
+    public static void Update_InPlaceFailure_RebuildsPinned(Document doc)
+    {
+        var (b, top) = MakeLevels(doc);
+        var line = new[] { Line(0, 0, 7000, 0) };
+        var r = BuildPinned(doc, Spec(doc, b, top, line) with { Signature = "a" });
+        var oldId = r.StairsId;
+        var railBefore = Railings(doc);
+        StairsFactory.AfterUpdateRunsHook = (_, _) => throw new InvalidOperationException("forced in-place failure");
+        StairsResult u;
+        try { u = StairsFactory.Update(doc, (Stairs)doc.GetElement(oldId), Spec(doc, b, top, line, new[] { 6 }) with { Signature = "c" }); }
+        finally { StairsFactory.AfterUpdateRunsHook = null; }
+        AssertTrue(StairsFactory.LastUpdatePath == "rebuild", "path " + StairsFactory.LastUpdatePath);
+        AssertTrue(u.StairsId != oldId && doc.GetElement(oldId) is null, "old stair must be gone, new id expected");
+        AssertTrue(u.Message.Contains("pinned"), "message should say the rebuilt stairs was pinned: '" + u.Message + "'");
+        AssertTrue(doc.GetElement(u.StairsId).Pinned, "rebuilt stairs is not pinned");
+        AssertNoOrphans(doc, u, 2);
+        AssertTrue(Railings(doc) == railBefore, $"railings {Railings(doc)}, expected {railBefore} (defaults of the new stair only)");
+        AssertTrue(StairsFactory.IsUpToDate((Stairs)doc.GetElement(u.StairsId), Spec(doc, b, top, line, new[] { 6 }) with { Signature = "c" }), "signature not stored on the rebuilt stair");
+        AssertTrue(!doc.IsModifiable, "document left modifiable");
+    }
+
+    [LiveTest(NoTransaction = true)]
+    public static void Update_BothPathsFail_OldStairIntact(Document doc)
+    {
+        var (b, top) = MakeLevels(doc);
+        var line = new[] { Line(0, 0, 7000, 0) };
+        var r = BuildPinned(doc, Spec(doc, b, top, line, new[] { 6 }) with { Signature = "a" });
+        var railBefore = Railings(doc);
+        var all = new FilteredElementCollector(doc).WhereElementIsNotElementType().GetElementCount();
+        StairsFactory.AfterUpdateRunsHook = (_, _) => throw new InvalidOperationException("forced in-place failure");
+        StairsFactory.AfterRunsHook = (_, _) => throw new InvalidOperationException("forced build failure");
+        var threw = false;
+        try { StairsFactory.Update(doc, (Stairs)doc.GetElement(r.StairsId), Spec(doc, b, top, new[] { Line(0, 0, 8000, 0) }) with { Signature = "c" }); }
+        catch (InvalidOperationException) { threw = true; }
+        finally { StairsFactory.AfterUpdateRunsHook = null; StairsFactory.AfterRunsHook = null; }
+        AssertTrue(threw, "Update should surface the failure");
+        AssertTrue(!doc.IsModifiable, "document left modifiable");
+        var s = doc.GetElement(r.StairsId) as Stairs;
+        AssertTrue(s is not null && s.IsValidObject, "old stair is gone");
+        AssertTrue(StairsSource.TryRead(s!, out var sig) && sig == "a", "old signature changed: " + sig);
+        AssertTrue(Ids(s!.GetStairsRuns()) == Ids(r.RunIds) && s.GetStairsLandings().Count == 1, "old runs/landing changed");
+        AssertNoOrphans(doc, new StairsResult(s.Id, r.RunIds, r.LandingIds, 0, ""), 2);
+        AssertTrue(Railings(doc) == railBefore, "railings changed");
+        AssertTrue(new FilteredElementCollector(doc).WhereElementIsNotElementType().GetElementCount() == all, "element count changed");
+        AssertTrue(s.Pinned, "old stair lost its pin");
     }
 
     [LiveTest(NoTransaction = true)]
