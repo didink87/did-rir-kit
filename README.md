@@ -1,11 +1,13 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds eleven components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds thirteen components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
 | Add Floor (Sloped) | RI Tools / Arsitektur | Sloped Revit floor from a boundary, with an optional slope arrow and slope angle |
 | DID Sloped Railing RIR (`S-Rail`) | DID / Arsitektur | Railing that follows a 3D curve, hosted on a thin shaped floor strip |
+| DID Stairs (Runs) RIR (`Stairs`) | DID / Arsitektur | Native by-component Revit stairs from line and arc run curves, with automatic landings |
+| DID Stairs Railing RIR (`S-Rail`) | DID / Arsitektur | Native railings on both sides of a stairs made by the component above |
 | Split Pipe Curves | RI Tools / MEP | Breaks polylines into segments and, optionally, splits them where other curves end on them |
 | Add Pipe | RI Tools / MEP | One Revit pipe per straight curve |
 | Add Pipe Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever pipes meet |
@@ -16,7 +18,7 @@ A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.in
 | DID Steel Bolts RIR (`S-Bolt`) | DID / Struktur | Bolt with hex head and nut through one or more steel plates |
 | DID Steel Anchors RIR (`S-Anchor`) | DID / Struktur | Anchor rod with washer and nut under a steel base plate |
 
-The pipe and duct components turn curves drawn in Rhino into a connected Revit pipe or duct network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
+The pipe and duct components turn curves drawn in Rhino into a connected Revit pipe or duct network, and **recomputing the definition does not change a single ElementId** when the input did not change. The behavior was modelled on two demo videos; the code is written from scratch (see `docs/superpowers/specs/2026-11-15-rir-kit-design.md`). The two stairs components were written clean-room from watching a community video and the public Revit API (see `THIRD-PARTY-NOTICES.md`). Add Floor (Sloped) is a port of the MIT-licensed `AddSlopedFloor.cs` that ships with RIR 1.37 (see `THIRD-PARTY-NOTICES.md`).
 
 Panel names `Arsitektur` and `MEP` are the literal names shown in Grasshopper.
 
@@ -93,7 +95,55 @@ Every component has the standard RIR menus: *Error Mode* (Skip, Continue, Cancel
 
 Revit refuses a railing whose path is not horizontal, so the component builds a thin floor strip along the curve, shapes it with `SlabShapeEditor` and hosts a flat railing on it (see `docs/PRINSIP-RIR.md`, section 6, Railing). A curve that overlaps itself in plan view is rejected. Curves are converted to straight segments within `Tolerance`.
 
-### Split Pipe Curves (`SplitPC`)
+### DID Stairs (Runs) RIR (`Stairs`)
+
+Native Revit stairs by component (`Stairs`, `StairsRun`, `StairsLanding`, no DirectShape) from Rhino lines and arcs.
+
+| Input | Description |
+| --- | --- |
+| Document (hidden) | Document to add the stairs to. Empty uses the active Revit document |
+| Runs | Run curves in stair order, each a line or an arc (a polyline or polycurve of lines and arcs is exploded in order). The curve direction is the walking direction. Only the plan view counts: Z is ignored. An arc must be a true arc (a NURBS or fitted approximation may be refused) |
+| Base Level | Level the stairs starts on |
+| Top Level | Level the stairs reaches. Must be above the base level |
+| Type | By-component stairs type. Empty uses the document's default stairs type, which must be by-component (set it explicitly: a default `Monolithic Stair` is refused) |
+| Width | Run width in model units. Empty uses the type's minimum run width |
+| Landing After Step (hidden) | Riser numbers (1 = first riser of the whole stairs) after which a landing is cut inside a run |
+| Landing Depth (hidden) | Length of a landing cut inside a run, in model units. Empty uses the width |
+| Justification (hidden) | Left, Center or Right: where the curve lies in the run width. Empty means Center |
+
+| Output | Description |
+| --- | --- |
+| Stairs | Stairs element (tracked, pinned) |
+| Runs | Stairs runs of the stairs |
+| Landings | Landings of the stairs |
+
+- **Risers and tread.** The riser count is `ceil(level height / type max riser)` and the tread depth is the type's minimum tread. The component computes the distribution over the curves and cuts the runs so that Revit gets run lengths of exactly `(risers - 1) * tread`. A curve that is too short for its risers is refused with a message that says how long it must be.
+- **Landings by step.** A landing sits between two consecutive input curves (the stairs makes it with Revit's automatic landing) and after every riser number in `Landing After Step`: the run is cut in two collinear runs with a gap of one landing depth, and a landing fills the gap. Leave a gap between two curves that meet at a corner: two lines that touch corner to corner at 90 degrees are refused by Revit (`Cannot create automatic landing(s) ...`) and the old stairs is kept.
+- **Arcs.** An arc becomes a curved (spiral) run, up to just under 360 degrees (a full circle is refused). The arc must be long enough for the planned risers.
+- **Updates.** Recomputing keeps every ElementId. A changed radius, width, landing, type or level normally updates the same stairs in place. A base level change that changes the riser count, or a top level change that needs a new riser distribution over curves with landings, rebuilds the stairs (new stairs id, railings recreated on it); the Warning says `Updated by rebuilding`.
+- **Errors keep the old stairs.** Bad input (width 0, a step outside the stair, a full circle, a failed Revit operation) shows a Warning ending `The existing stairs was kept.` Only a missing or empty input deletes the stairs, its runs, landings and railings. A stairs you unpinned is left unchanged with a Warning.
+- **Message** `<n> runs · <n> landings · <n> risers`. `waiting for Revit...` means another RIR component had the transaction open, so the stairs is made right after the solve and appears on the next one (this happens for every item after the first in one solve).
+- **Not in v1:** sketched free-form runs, monolithic or precast stair types, ramps, supports and stringer editing, multistory stairs, spline or free curves (a polyline is accepted only when it consists of lines and arcs).
+
+### DID Stairs Railing RIR (`S-Rail`)
+
+Native railings on both sides of a stairs from `DID Stairs (Runs) RIR` (or any by-component stairs).
+
+| Input | Description |
+| --- | --- |
+| Document (hidden) | Document of the stairs. Empty uses the active Revit document |
+| Stairs | Stairs to put the railings on. Empty or deleted gives no railings and changes nothing |
+| Type | Railing type. Empty uses the document's default railing type |
+| Position | `Treads` or `Stringer`. Empty means Treads |
+
+| Output | Description |
+| --- | --- |
+| Railings | Railings of the stairs |
+
+- Revit's two default railings on a new stairs are replaced. Each railing the component makes carries a marker with its position and the size of the set, which is how a recompute knows nothing changed (the position cannot be read from a Revit railing). A type change keeps the ids; a position change or a changed set recreates the railings.
+- The output is **not tracked**: the railings belong to the stairs and are deleted with it. Removing the component or switching its `Stairs` input leaves the railings on the old stairs.
+- Railings you edit by hand (offset from path, retype) are overwritten when the set is recreated. Message `<n> railings`; `no stairs` when the input is empty.
+### Split Pipe Curves (SplitPC)
 
 | Input | Description |
 | --- | --- |
@@ -298,6 +348,7 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 - Add Pipe Connection keeps only fittings it created itself. On the first solve over pipes that already have fittings (made in Revit or by another component), those fittings are deleted and recreated from the pipe type's Routing Preferences families.
 - Plugin errors on load: if the components do not appear, check the file is in `Libraries-Inside-Revit-2026\DID-RirKit` and not in `Libraries`.
 - Deleting a floor strip deletes the railing hosted on it; the Railing component moves the railing to the new strip before removing the old one.
+- Stairs: Revit refuses the automatic landing between two lines that meet corner to corner at 90 degrees (leave a gap); `StairsEditScope` cannot start inside an open RIR transaction, so after the first item of a solve (or after an upstream RIR writer) the stairs is made one solve later, with the message `waiting for Revit...`; Position `Stringer` was verified on the factory only, not through the component.
 - Tested only on Revit 2026, RIR 1.35, Rhino 8.24.
 
 ## Tests
@@ -316,12 +367,13 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 
   Paste the printed snippet into `mcp__revit__send_code_to_revit`. Details in `tests/live/README.md`.
 - **Grasshopper end-to-end**: procedure and results in `tests/live/gh-e2e.md` (pipes) and `tests/live/gh-e2e-duct.md` (ducts, all joint kinds, pipe regression). Duct spike findings: `tests/live/duct-spike.md`.
+- **Stairs**: spike `tests/live/stairs-spike.md`, component smoke tests `tests/live/gh-smoke-stairs.md`, end-to-end `tests/live/gh-e2e-stairs.md`. Stair factory tests cannot run inside a transaction and use the no-transaction runner described in `tests/live/README.md`.
 
 ## Repository layout
 
 ```
 src/DID.RirKit.Core    pure logic (slope math, segment splitter, joint classifier), no Rhino/Revit
-src/DID.RirKit.Revit   Revit operations (floor, pipe, duct, fittings, manual fitting placement, caps, railing)
+src/DID.RirKit.Revit   Revit operations (floor, pipe, duct, fittings, manual fitting placement, caps, railing, stairs)
 src/DID.RirKit.GH      the Grasshopper components (.gha)
 tests/                 Core xUnit tests, live Revit tests
 docs/PRINSIP-RIR.md    how Revit, Rhino and RIR behave, with evidence and findings

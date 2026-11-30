@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Stairs components (clean-room)
+
+`DID Stairs (Runs) RIR` and `DID Stairs Railing RIR` were written from scratch. Their behavior (inputs, outputs, in-place update of a stair when the radius changes) was modelled on a community video ("Spiral Stairs and Railings", Rhino.Inside.Revit community pack). No code, icons or description texts from that pack were copied; the implementation uses the public Revit API and the public RIR assemblies only.
+
 ## Rhino.Inside.Revit
 
 This project references assemblies from Rhino.Inside.Revit

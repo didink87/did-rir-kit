@@ -72,6 +72,7 @@ see `tests/live/stairs-spike.md`. Never call the Revit MCP and the Rhino MCP in 
 
 - **Do not call the Revit MCP and the Rhino MCP at the same time.** Rhino runs in the same Revit process;
   simultaneous calls make one of them time out. Call them one after the other.
+- Do not call `ShowAllParameters` on a component from a test driver (it crashed Revit in a document without a canvas), and do not open `.gh` files with `GH_DocumentIO.Open` in a live Revit (a modal "Grasshopper IO" dialog freezes Revit). Build graphs from code.
 - Do not call `mcp__revit__say_hello` (it opens a modal dialog that blocks Revit).
 - One MCP call has a time limit. If a run gets close to the timeout, split it with `-Filter`
   (for example per class or per name prefix). If a timeout happens, wait and try once more
