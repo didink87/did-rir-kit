@@ -304,7 +304,7 @@ public class AddStairsRuns : ElementTrackerComponent
         Exception error = e switch
         {
             RuntimeException => e,
-            ArgumentException or InvalidOperationException => new RuntimeException(e.Message),
+            ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException => new RuntimeException(e.Message),
             _ => e,
         };
         return new Outcome(keep, null, false, false, error);

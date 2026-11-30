@@ -18,19 +18,22 @@ namespace DID.RirKit.GH.Components;
 /// <summary>
 /// Native railings (both sides) on a by-component stairs.
 ///
-/// Tracking shape (Task 8, step 1): NO tracked output. Railings made by <c>Railing.Create(doc, stairsId, ...)</c> are children of the stair: they die
+/// Tracking shape (Task 8, step 1, ruling accepted): NO tracked output. Railings made by <c>Railing.Create(doc, stairsId, ...)</c> are children of the stair: they die
 /// with it (the Stairs component deletes or rebuilds the stair and the railings go with it, no orphans) and they survive in-place stair edits, but
 /// the set is owned by the stair, not by this component. <see cref="StairsRailingFactory.Update"/> is idempotent through the Extensible Storage marker
-/// (position + count), so every solve is "read, and only when something differs, write". A tracked list would make RIR delete the railings of a stair that
-/// is still alive whenever the Stairs input is momentarily null (a stair deferred by the Stairs component's fallback C, or an item that
-/// errored), and a stair rebuilt in the same solve would leave the tracked slots pointing at dead railings. So this component never deletes a
-/// railing because an input is missing: with no or a deleted stairs it shows a message and outputs nothing. Consequence (documented, accepted): if the
-/// component is removed, or its Stairs input is switched to another stair, the railings stay on the stair they were made on as ordinary Revit
-/// railings (they die with that stair).
+/// (position + count), so every solve is "read, and only when something differs, write". The real hazard of tracked per-iteration slots: RIR deletes the
+/// tracked elements of an iteration that no longer exists, so when the Stairs list shrinks or is reordered the railings of stairs that are still alive
+/// would be deleted or handed to the wrong stair. A stair that is rebuilt in the same solve would also leave tracked slots pointing at dead railings.
+/// So this component never deletes a railing because an input is missing or changes: with no or a deleted stairs it shows a message and outputs nothing.
+/// The brief's fallback clause "railings are removed when re-solved with a different stair" was deliberately dropped: when the Stairs input is switched
+/// to another stair the old stair keeps its railings, and when the component is deleted the railings stay as ordinary Revit railings (in both cases
+/// they die with their stair).
 ///
 /// Transactions: the unchanged case is read-only and opens no transaction (RIR's chain stays closed for downstream strategy-B components).
 /// Only a real change goes through <c>UpdateDocument</c> (RIR's chain), where the factory uses a SubTransaction. If the chain is already open
 /// (the Stairs component wrote earlier in this solve) the document is regenerated first so a stair rebuilt in the same solve reports its railings.
+/// Note: the first real change opens RIR's chain, so a Stairs (Runs) component that solves later in the same pass (another item, a downstream one) must
+/// use its fallback C that solve and appears one solve later.
 /// </summary>
 public class AddStairsRailing : ElementTrackerComponent
 {
@@ -45,7 +48,7 @@ public class AddStairsRailing : ElementTrackerComponent
         nickname: "S-Rail",
         description: "Adds native railings on both sides of a by-component Stairs. The kit owns the railing set of the stairs: when the position or the set changes, " +
                      "all railings of that stairs are deleted and made again, so manual edits of those railings, extra railings drawn by hand on the same stairs and a hand " +
-                     "retype are lost. A change of Type only retypes the railings (same ids).",
+                     "retype are lost. A change of Type only retypes the railings (same ids). The first real change opens Revit's transaction chain, so a Stairs (Runs) that solves later in the same pass appears one solve later.",
         category: "DID",
         subCategory: "Arsitektur"
     )
@@ -131,7 +134,7 @@ public class AddStairsRailing : ElementTrackerComponent
         // Missing, empty or deleted stairs (also: not made yet because the Stairs component deferred it): message, empty output, nothing touched.
         if (!GhInputs.TryGet<RirTypes.Element>(this, DA, _Stairs_, out var goo) || goo.Value is not { IsValidObject: true } element)
         {
-            Message = "no stairs";
+            Message = total > 0 ? RailingsText(total) : "no stairs";
             return;
         }
         if (element is not Stairs stairs)
@@ -157,9 +160,15 @@ public class AddStairsRailing : ElementTrackerComponent
         var position = RailingPlacementPosition.Treads;
         if (GhInputs.TryGet(this, DA, "Position", out int userPosition))
         {
-            if (userPosition is not ((int) RailingPlacementPosition.Treads or (int) RailingPlacementPosition.Stringer))
-                throw new RuntimeException("Position must be 0 (Treads) or 1 (Stringer).");
+            if (!Enum.IsDefined(typeof(RailingPlacementPosition), userPosition) || (RailingPlacementPosition) userPosition == RailingPlacementPosition.Undefined)
+                throw new RuntimeException($"Position must be {(int) RailingPlacementPosition.Treads} ({RailingPlacementPosition.Treads}) or {(int) RailingPlacementPosition.Stringer} ({RailingPlacementPosition.Stringer}).");
             position = (RailingPlacementPosition) userPosition;
+        }
+        else
+        {
+            var pi = Params.IndexOfInputParam("Position");
+            if (pi >= 0 && Params.Input[pi].VolatileDataCount > 0)
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Position is not a number, Treads is used.");
         }
 
         // A stairs rebuilt earlier in this same solve lives in RIR's open chain: regenerate so its railings read right.
@@ -180,16 +189,27 @@ public class AddStairsRailing : ElementTrackerComponent
                 UpdateDocument(document, () =>
                 {
                     try { railings = StairsRailingFactory.Update(document, stairs, typeId, position); }
-                    catch (Exception e) when (e is ArgumentException or InvalidOperationException) { throw new RuntimeException(e.Message); }
+                    catch (Exception e) when (e is ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException) { throw new RuntimeException(e.Message); }
                 });
             }
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
         {
             throw new RuntimeException(e.Message);
         }
 
         DA.SetDataList(_Railings_, railings);
-        Message = railings.Count == 1 ? "1 railing" : $"{railings.Count} railings";
+        total += railings.Count;
+        Message = RailingsText(total);
+    }
+
+    static string RailingsText(int n) => n == 1 ? "1 railing" : $"{n} railings";
+
+    int total;   // railings over all iterations of this solve
+
+    protected override void BeforeSolveInstance()
+    {
+        total = 0;
+        base.BeforeSolveInstance();
     }
 }

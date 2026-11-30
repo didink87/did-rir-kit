@@ -46,3 +46,19 @@ Same route (throwaway assembly, in-memory `GH_Document`, solves from RIR `Enqueu
 
 Not tested live: Position = Stringer through the component (factory test `Rail_Update_PositionChange_Recreates`), a multi-iteration solve, an error path (railing type invalid). Element count rose by ~56 after the retype (railing sub-elements of the 1100mm type), not a leak: railings stay 2.
 Cleanup: GH document disposed, stairs deleted by emptying `Runs`, the two Smoke levels deleted; Project1 back to 23393 elements, 0 stairs, 0 railings, only Level 1. Nothing saved. Factory live tests (`Rail_`, 12) also pass after the changes (fast path `IsUpToDate` asserted).
+
+
+## Task 8 fix round 1 (2026-11-30, build `DIDGhSmoke_20261130220431`; Revit and Rhino were restarted after a crash, see below)
+
+Same route and fixture (SmokeTop 3000 mm; the stairs `Type` is now set to `190mm max riser 250mm going` because the reopened Project1's default stairs type is `Monolithic Stair`, not by-component).
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| (a) re-run | PASS | stairs 3076596, railings 3076650/3076654 marked `Treads/2`, Message `2 railings` |
+| (f) Stairs item errors (arc radius 100 mm: `Curve 0 is too short ...`) | PASS | stair kept (Stairs component warns "existing stairs was kept"), railings same ids, Message `2 railings`, no exception |
+| (g) Stairs input of the railing component becomes null while the stair is alive (source unwired) | PASS | railings output empty (GH "failed to collect data"), the 2 railings stay on the stair (ids unchanged, marked), nothing deleted |
+| (g2) wired again, radius restored | PASS | same stairs and same 2 railing ids, `2 railings` |
+
+Cleanup: stairs deleted by emptying `Runs`, GH document disposed, SmokeTop deleted; Project1 back to 23393 elements, 0 stairs, 0 railings, only Level 1. Nothing saved.
+
+Crash note: in the first attempt of this round, Revit crashed (journal.0840, "DID Stairs" transaction successful at 21:54:13, then `DBG_ERROR: Exception during DocumentChanged Event; Re-throwing!` in UndoMgr.cpp) right after the driver called the RIR ZUI method `ShowAllParameters` (to show the hidden Position input) on the railing component and queued a solve. The same solves without that call (this table) did not crash, so the suspect is that driver call (changing the parameters of a component inside a document that has no canvas), not the component. Position = Stringer through the component was therefore NOT tested live (factory test `Rail_Update_PositionChange_Recreates` covers the logic).
