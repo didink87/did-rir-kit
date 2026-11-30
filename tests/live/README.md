@@ -40,6 +40,34 @@ public static void Test_Name(Document doc) { ... }   // use Fixtures.AssertTrue 
 - After adding a test that creates elements, check there is no trace: count the elements
   (`FilteredElementCollector`) before and after through `send_code_to_revit`; the counts must be equal.
 
+## Tests that need no transaction (stairs)
+
+`StairsEditScope` cannot start while a transaction is open, and the Revit MCP template is always inside one. Mark such tests
+`[LiveTest(NoTransaction = true)]` (they open their own transactions; `RunAll` skips them) and run them with
+`LiveRunner.RunAllNoTransaction(doc, filter)` from **RIR's idling action**, where `doc.IsModifiable == false`.
+The runner wraps every test in a `TransactionGroup` that is always rolled back and fails a test whose element count changed.
+Two Revit MCP calls, one at a time (build the DLL first with `tools\live-test.ps1`, which prints the DLL path):
+
+```csharp
+// call 1: queue the run
+var doc = document;
+var asm = System.Reflection.Assembly.Load(System.IO.File.ReadAllBytes(@"<DLL path>"));
+var rn = asm.GetType("DID.RirKit.LiveTests.LiveRunner").GetMethod("RunAllNoTransaction");
+var t = AppDomain.CurrentDomain.GetAssemblies().First(a => a.GetName().Name == "RhinoInside.Revit").GetType("RhinoInside.Revit.Revit");
+var enq = t.GetMethod("EnqueueIdlingAction", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+AppDomain.CurrentDomain.SetData("did_live_result", "PENDING");
+enq.Invoke(null, new object[] { (Action)(() => AppDomain.CurrentDomain.SetData("did_live_result", (string)rn.Invoke(null, new object[] { doc, "<filter>" }))) });
+return "queued";
+```
+
+```csharp
+// call 2 (a different text from call 1, e.g. add a comment): read the report
+return (string)AppDomain.CurrentDomain.GetData("did_live_result");
+```
+
+Stair tests must use a `DeleteWarningsPreprocessor` for `StairsEditScope.Commit` (a warning dialog would freeze the MCP);
+see `tests/live/stairs-spike.md`. Never call the Revit MCP and the Rhino MCP in parallel.
+
 ## Prohibitions and time limits
 
 - **Do not call the Revit MCP and the Rhino MCP at the same time.** Rhino runs in the same Revit process;
