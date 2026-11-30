@@ -12,8 +12,6 @@ namespace DID.RirKit.LiveTests;
 /// <summary>StairsRailingFactory against a live document (stairs need no open transaction: run with LiveRunner.RunAllNoTransaction).</summary>
 public static class StairsRailingTests
 {
-    private const double MmPerFt = 304.8;
-
     private static int Count<T>(Document doc) => new FilteredElementCollector(doc).OfClass(typeof(T)).GetElementCount();
     private static int DocRailings(Document doc) => Count<Railing>(doc);
     private static string Ids(IEnumerable<ElementId> ids) => string.Join(",", ids.Select(i => i.Value).OrderBy(v => v));
@@ -31,7 +29,7 @@ public static class StairsRailingTests
             a = Math.Min(a, bb.Min.X); b = Math.Min(b, bb.Min.Y); c = Math.Min(c, bb.Min.Z);
             d = Math.Max(d, bb.Max.X); e = Math.Max(e, bb.Max.Y); f = Math.Max(f, bb.Max.Z);
         }
-        return (a * MmPerFt, b * MmPerFt, c * MmPerFt, d * MmPerFt, e * MmPerFt, f * MmPerFt);
+        return (a * MmPerFoot, b * MmPerFoot, c * MmPerFoot, d * MmPerFoot, e * MmPerFoot, f * MmPerFoot);
     }
 
     /// <summary>The set is valid, hosted on the stair, of the wanted type/position, sorted by Id, equal to the stair's associated railings,
@@ -60,7 +58,7 @@ public static class StairsRailingTests
         AssertSet(doc, s, rails, type.Id, RailingPlacementPosition.Treads);
         AssertTrue(Ids(rails) != defaults && s.GetAssociatedRailings().All(id => !defaults.Split(',').Contains(id.Value.ToString())), "Revit's default railings are still there");
         // both sides: one railing on each side of the 1000 mm wide run, each spanning the run length
-        var mids = rails.Select(r => { var bb = r.get_BoundingBox(null); return (bb.Min.Y + bb.Max.Y) / 2 * MmPerFt; }).OrderBy(v => v).ToList();
+        var mids = rails.Select(r => { var bb = r.get_BoundingBox(null); return (bb.Min.Y + bb.Max.Y) / 2 * MmPerFoot; }).OrderBy(v => v).ToList();
         AssertTrue(mids[0] < -300 && mids[1] > 300, $"railings are not on both sides: Y centres {mids[0]:0}, {mids[1]:0}");
         var box = Box(rails);
         AssertNear(3750, box.MaxX - box.MinX, 50, "railing span along the run");
@@ -83,14 +81,11 @@ public static class StairsRailingTests
         var type = RailingTypeNamed(doc, "900mm");
         var rails = StairsRailingFactory.Build(doc, s, type.Id, RailingPlacementPosition.Treads);
         AssertSet(doc, s, rails, type.Id, RailingPlacementPosition.Treads);
-        // the two sides of an arc run: inner and outer, one on each side of the stair's centre radius (2500 mm)
-        var radial = rails.Select(r => { var bb = r.get_BoundingBox(null); return Math.Max(Math.Abs(bb.Min.X), Math.Abs(bb.Min.Y)) * MmPerFt; }).ToList();
         AssertTrue(rails.All(r => r.GetPath().Count > 0), "arc railing has no path");
         var stairBox = Box(s.GetStairsRuns().Select(id => doc.GetElement(id)));
         var railBox = Box(rails);
         AssertTrue(railBox.MaxX - railBox.MinX > 1500 && railBox.MaxY - railBox.MinY > 1500, $"railings do not follow the arc: {railBox.MaxX - railBox.MinX:0} x {railBox.MaxY - railBox.MinY:0} mm");
         AssertTrue(railBox.MinX >= stairBox.MinX - 100 && railBox.MaxX <= stairBox.MaxX + 100, "arc railings leave the stair footprint in X");
-        _ = radial;
     }
 
     [LiveTest(NoTransaction = true)]
@@ -100,8 +95,7 @@ public static class StairsRailingTests
         AssertTrue(s.GetStairsLandings().Count == 1, "fixture: landing stair needs 1 landing");
         var type = RailingTypeNamed(doc, "900mm");
         var rails = StairsRailingFactory.Build(doc, s, type.Id, RailingPlacementPosition.Treads);
-        AssertTrue(rails.Count >= 2 && rails.All(r => r.HostId == s.Id), $"{rails.Count} railings, expected at least both sides");
-        AssertSet(doc, s, rails, type.Id, RailingPlacementPosition.Treads, rails.Count);
+        AssertSet(doc, s, rails, type.Id, RailingPlacementPosition.Treads);   // measured (Task 7 spike): one Create call gives 2 railings, also with a landing
         var landing = Box(s.GetStairsLandings().Select(id => doc.GetElement(id)));
         var box = Box(rails);
         const double tol = 100;
@@ -119,7 +113,10 @@ public static class StairsRailingTests
         PinStairs(doc, s);   // the GH component pins its stairs: railings must be creatable on a pinned stair
         var type = RailingTypeNamed(doc, "900mm");
         var defaults = Ids(s.GetAssociatedRailings());
+        AssertTrue(!StairsRailingFactory.IsUpToDate(doc, s, type.Id, RailingPlacementPosition.Treads), "Revit's unmarked defaults must not count as up to date");
         var first = StairsRailingFactory.Update(doc, s, type.Id, RailingPlacementPosition.Treads);   // takes over Revit's defaults
+        AssertTrue(StairsRailingFactory.IsUpToDate(doc, s, type.Id, RailingPlacementPosition.Treads), "not up to date after Update");
+        AssertTrue(!StairsRailingFactory.IsUpToDate(doc, s, type.Id, RailingPlacementPosition.Stringer), "another position must not be up to date");
         AssertSet(doc, s, first, type.Id, RailingPlacementPosition.Treads, label: "first update");
         AssertTrue(Ids(first) != defaults, "the default railings were not replaced");
         AssertTrue(defaults.Split(',').All(v => doc.GetElement(new ElementId(long.Parse(v))) is null), "a default railing is still in the document");

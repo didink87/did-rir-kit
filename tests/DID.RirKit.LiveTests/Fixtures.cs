@@ -19,7 +19,7 @@ public sealed class LiveAssertException : Exception
 /// <summary>Lookups and assertions shared by live tests.</summary>
 public static class Fixtures
 {
-    private const double MmPerFoot = 304.8;
+    internal const double MmPerFoot = 304.8;
 
     /// <summary>The lowest level in the document.</summary>
     public static Level AnyLevel(Document doc)

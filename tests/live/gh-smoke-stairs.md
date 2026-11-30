@@ -28,3 +28,21 @@ Same route and fixture. Two items (Base Level x2, Top Level x2), so item 0 runs 
 
 Note: the first 2-item attempt used top levels 3000 and 3600 mm; the 3600 item correctly failed validation (`19 risers need 14.76 but it is 12.88 long`) while item 0 was unaffected.
 Cleanup: GH document disposed, stairs and all Smoke levels deleted, Project1 back to 23393 elements, 0 stairs, only Level 1. Nothing saved.
+
+
+## Task 8: DID Stairs Railing RIR (2026-11-30, build `DIDGhSmoke_20261130214436`)
+
+Same route (throwaway assembly, in-memory `GH_Document`, solves from RIR `EnqueueIdlingAction`; a small driver class in the throwaway assembly builds `AddStairsRuns` -> `AddStairsRailing`, Revit MCP and Rhino MCP one at a time). Fixture: Level 1 (0) to temporary `SmokeTop` (3000 mm) and `SmokeBase` (500 mm), 90 degree arc r = 2500 mm, empty Type/Width on the stairs; railing Type empty (default `1000mm Exterior Railing`, 399640), Position empty (Treads).
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| (a) two railings appear | PASS | stairs 3095924 (strategy B), railings 3095970 + 3095974, both marked `Treads/2`, hosted on the stair; Revit's 2 default railings replaced; Message `2 railings`; document total 2 railings |
+| (b) second solve keeps ids | PASS | same stairs and same railing ids, counts unchanged (read-only fast path) |
+| (b2) Type = `1100mm` (extra) | PASS | same ids 3095970/3095974, type 25223, still 2 railings |
+| (d) arc radius 2500 -> 2600 | PASS | stairs 3095924 updated in place (new run 3096138), railings same ids, 2 valid |
+| (d2) base level SmokeBase (extra, true rebuild, riser count 16 -> 14) | PASS | new stairs 3096402 (Stairs component warns "Updated by rebuilding"), railings 3096454/3096458 marked `Treads/2`, type kept 25223; no orphan (2 railings in document, 1 stairs) |
+| (c) `Runs` emptied | PASS | stairs and railings deleted (0/0), railings output empty, no exception (GH marks the missing `Stairs` input; Message empty), element count 23395 = baseline + 2 temporary levels |
+| (e) stair deferred by fallback C (`ForceDefer`, runs restored) | PASS | solve 1: Stairs `waiting for Revit...`, Railings Message `no stairs`, empty output, no exception, 0 railings; idle action built the stairs 3096598 and re-solved: 2 railings 3096650/3096654, marked, Message `2 railings`, total 1 stairs / 2 railings |
+
+Not tested live: Position = Stringer through the component (factory test `Rail_Update_PositionChange_Recreates`), a multi-iteration solve, an error path (railing type invalid). Element count rose by ~56 after the retype (railing sub-elements of the 1100mm type), not a leak: railings stay 2.
+Cleanup: GH document disposed, stairs deleted by emptying `Runs`, the two Smoke levels deleted; Project1 back to 23393 elements, 0 stairs, 0 railings, only Level 1. Nothing saved. Factory live tests (`Rail_`, 12) also pass after the changes (fast path `IsUpToDate` asserted).

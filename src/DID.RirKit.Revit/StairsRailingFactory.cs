@@ -34,13 +34,25 @@ public static class StairsRailingSource
     {
         position = string.Empty;
         count = 0;
-        var schema = Schema.Lookup(SchemaGuid);
-        if (schema is null) return false;
-        var entity = railing.GetEntity(schema);
-        if (entity is null || !entity.IsValid()) return false;
-        position = entity.Get<string>(PositionField);
-        count = entity.Get<int>(CountField);
-        return true;
+        try
+        {
+            var schema = Schema.Lookup(SchemaGuid);
+            if (schema is null) return false;
+            var entity = railing.GetEntity(schema);
+            if (entity is null || !entity.IsValid()) return false;
+            var p = entity.Get<string>(PositionField);
+            var n = entity.Get<int>(CountField);
+            position = p;
+            count = n;
+            return true;
+        }
+        catch (Exception)
+        {
+            // A foreign schema with our GUID but other fields: treat as unmarked ("position unknown"), never crash a solve.
+            position = string.Empty;
+            count = 0;
+            return false;
+        }
     }
 
     private static Schema GetOrCreateSchema()
@@ -71,6 +83,11 @@ public static class StairsRailingSource
 /// position and the marker's set size equals the number of associated railings. A type difference alone is fixed with <c>ChangeTypeId</c> (verified,
 /// otherwise the set is recreated). No marker, another position, or a changed number (one railing deleted by hand) recreates the set: new ids,
 /// never orphans. Results are sorted by <c>Id</c>.</para>
+/// <para>What is lost: the kit owns the railing set of a stair. Whenever the set is recreated (the position changes, the count differs, or the
+/// railings carry no marker) every railing associated with the stair is deleted and made again, so manual edits of those railings (instance
+/// parameters, sketch edits), extra railings made by hand on the same stair, and a hand retype that cannot be reconciled are lost. A type
+/// difference alone is fixed by retyping (ids kept). When everything matches, <see cref="Update"/> reads only and changes nothing
+/// (<see cref="IsUpToDate"/>), so a hand edit survives until the position or the set changes.</para>
 /// </summary>
 public static class StairsRailingFactory
 {
@@ -101,6 +118,8 @@ public static class StairsRailingFactory
     {
         Check(doc, stairs);
         CheckInput(doc, railingTypeId, position);
+        var now = Read(doc, stairs);
+        if (Matches(now, railingTypeId, position)) return now;   // read-only fast path: no transaction, no change
         return InTransaction(doc, () =>
         {
             var current = Read(doc, stairs);
@@ -120,6 +139,17 @@ public static class StairsRailingFactory
             return Replace(doc, stairs, railingTypeId, position);
         });
     }
+
+    /// <summary>True when <see cref="Update"/> would change nothing: the associated railings are our marked set, of this position and type. Read-only.</summary>
+    public static bool IsUpToDate(Document doc, Stairs stairs, ElementId railingTypeId, RailingPlacementPosition position)
+    {
+        Check(doc, stairs);
+        CheckInput(doc, railingTypeId, position);
+        return Matches(Read(doc, stairs), railingTypeId, position);
+    }
+
+    private static bool Matches(IReadOnlyList<Railing> current, ElementId railingTypeId, RailingPlacementPosition position) =>
+        CanKeep(current, position) && current.All(r => r.GetTypeId() == railingTypeId);
 
     private static bool CanKeep(IReadOnlyList<Railing> current, RailingPlacementPosition position)
     {
