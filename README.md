@@ -276,7 +276,7 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 | Component | Main inputs (default) | Output |
 | --- | --- | --- |
 | Steel Plate | Boundary (closed polyline), Thickness (10 mm), Justification (0 Bottom, 1 Center, 2 Top; 0), Flip (false), Holes (centres), Hole Diameter (18 mm), Material | Plate |
-| Steel Bolts | Connect (plates; the first sets the default Direction and must contain the point; the head sits on the outermost face along Direction, the nut beyond the opposite one), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
+| Steel Bolts | Connect (plates; the first sets the default Direction and, if flat, must contain the point; curved plates see below; the head sits on the outermost face along Direction, the nut beyond the opposite one), Point, Direction (normal of the first plate; curved: surface normal nearest Point), Diameter (16 mm), Material | Bolt |
 | Steel Anchors | Host (base plate), Point, Direction (plate normal), Diameter (20 mm), Length below the plate (400 mm), Material | Anchor |
 
 - Bolts need plates made by *DID Steel Plate RIR* or *DID Curved Steel Plate RIR* (both can be mixed in one `Connect`); anchors need a flat plate from *DID Steel Plate RIR*. The fastener axis must cross every flat plate inside its boundary and pass through every curved plate (otherwise that item fails and the others continue).
