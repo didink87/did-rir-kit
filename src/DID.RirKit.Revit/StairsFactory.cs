@@ -10,10 +10,12 @@ namespace DID.RirKit.Revit;
 /// <summary>
 /// Everything needed to build one stair. All lengths are internal feet. Run points are absolute model coordinates;
 /// only X/Y are used (curves are plan-projected; each run's path is placed at base level + its riser offset, which sets its elevations).
+/// <paramref name="TopLanding"/> (optional): the corners of a closed polygon in plan, in order; a sketched landing of that shape is added at the top level,
+/// joined to the last run.
 /// </summary>
 public sealed record StairsSpec(ElementId BaseLevelId, ElementId TopLevelId, ElementId TypeId, double Width,
     IReadOnlyList<StairRunInput> Runs, IReadOnlyList<int> LandingAfterSteps, double LandingDepth,
-    StairsRunJustification Justification, string Signature);
+    StairsRunJustification Justification, string Signature, IReadOnlyList<Vec3>? TopLanding = null);
 
 public sealed record StairsResult(ElementId StairsId, IReadOnlyList<ElementId> RunIds, IReadOnlyList<ElementId> LandingIds,
     int Risers, string Message);
@@ -71,6 +73,12 @@ public static class StairsFactory
         if (!(spec.Width > 0) || double.IsInfinity(spec.Width)) throw new ArgumentException("Width must be a positive number.");
         if (spec.Runs is null || spec.Runs.Count == 0) throw new ArgumentException("At least one run curve is required.");
         if (!(spec.LandingDepth >= 0) || double.IsInfinity(spec.LandingDepth)) throw new ArgumentException("Landing depth cannot be negative.");
+
+        if (spec.TopLanding is { Count: > 0 } corners)
+        {
+            if (corners.Count < 3) throw new ArgumentException("The top landing needs at least 3 corners.");
+            if (corners.Any(c => !Finite(c))) throw new ArgumentException("The top landing has invalid points.");
+        }
 
         var baseLevel = doc.GetElement(spec.BaseLevelId) as Level ?? throw new ArgumentException("Base level not found.");
         var topLevel = doc.GetElement(spec.TopLevelId) as Level ?? throw new ArgumentException("Top level not found.");
@@ -132,7 +140,10 @@ public static class StairsFactory
         var runIds = new List<ElementId>();
         var landingIds = new List<ElementId>();
         ElementId? stairsId = null;
-        using var scope = new StairsEditScope(doc, "DID Stairs");
+        // No `using`: once Commit has started the scope must never be cancelled or disposed (see CommitScope).
+        var scope = new StairsEditScope(doc, "DID Stairs");
+        var commitStarted = false;
+        string? commitNote = null;
         try
         {
             stairsId = scope.Start(spec.BaseLevelId, spec.TopLevelId);
@@ -149,6 +160,7 @@ public static class StairsFactory
                     AfterRunsHook?.Invoke(doc, runs);
                     foreach (var p in prep.Plan.LandingAfterPiece)
                         landingIds.AddRange(StairsLanding.CreateAutomaticLanding(doc, runs[p].Id, runs[p + 1].Id));
+                    if (spec.TopLanding is { Count: >= 3 }) landingIds.Add(CreateTopLanding(doc, stairsId, spec, prep));
                     RequireCommitted(t.Commit(), "runs", pre);
                 }
                 catch
@@ -157,14 +169,20 @@ public static class StairsFactory
                     throw;
                 }
             }
-            scope.Commit(pre);
+            commitStarted = true;
+            commitNote = CommitScope(scope, pre);
         }
         catch (Exception ex)
         {
-            if (scope.IsActive) scope.Cancel();
+            if (!commitStarted) CancelScope(scope);
             var detail = pre.Warnings.Count > 0 ? " [" + string.Join("; ", pre.Warnings) + "]" : "";
             throw new InvalidOperationException("Stairs build failed: " + ex.Message + detail, ex);
         }
+        finally
+        {
+            if (!commitStarted) scope.Dispose();
+        }
+        if (commitNote is not null) pre.Warnings.Add(commitNote);
 
         try
         {
@@ -302,7 +320,9 @@ public static class StairsFactory
         var stairsId = existing.Id;
         var runIds = new List<ElementId>();
         var landingIds = new List<ElementId>();
-        using var scope = new StairsEditScope(doc, "DID Stairs update");
+        var scope = new StairsEditScope(doc, "DID Stairs update");
+        var commitStarted = false;
+        string? commitNote = null;
         try
         {
             if (scope.Start(stairsId) != stairsId) throw new InvalidOperationException("Edit scope returned a different stairs id.");
@@ -333,6 +353,7 @@ public static class StairsFactory
                     AfterUpdateRunsHook?.Invoke(doc, runs);
                     foreach (var p in prep.Plan.LandingAfterPiece)
                         landingIds.AddRange(StairsLanding.CreateAutomaticLanding(doc, runs[p].Id, runs[p + 1].Id));
+                    if (spec.TopLanding is { Count: >= 3 }) landingIds.Add(CreateTopLanding(doc, stairsId, spec, prep));
                     foreach (var id in oldLandings) if (doc.GetElement(id) is not null) doc.Delete(id);
                     foreach (var id in oldRuns) if (doc.GetElement(id) is not null) doc.Delete(id);
                     RequireCommitted(t.Commit(), "update runs", pre);
@@ -343,14 +364,20 @@ public static class StairsFactory
                     throw;
                 }
             }
-            scope.Commit(pre);
+            commitStarted = true;
+            commitNote = CommitScope(scope, pre);
         }
         catch (Exception ex)
         {
-            if (scope.IsActive) scope.Cancel();
+            if (!commitStarted) CancelScope(scope);
             var detail = pre.Warnings.Count > 0 ? " [" + string.Join("; ", pre.Warnings) + "]" : "";
             throw new InvalidOperationException("Stairs in-place update failed: " + ex.Message + detail, ex);
         }
+        finally
+        {
+            if (!commitStarted) scope.Dispose();
+        }
+        if (commitNote is not null) pre.Warnings.Add(commitNote);
 
         if (doc.GetElement(stairsId) is not Stairs updated)
             throw new InvalidOperationException("Revit rolled the stairs update back" + (pre.Warnings.Count > 0 ? ": " + string.Join("; ", pre.Warnings) : "."));
@@ -407,6 +434,25 @@ public static class StairsFactory
         t.SetFailureHandlingOptions(opts);
     }
 
+    /// <summary>Commits the edit scope. Revit raises DocumentChanged inside Commit; when a handler throws, the exception comes out of Commit although the
+    /// transaction already succeeded (journal: "Transaction Successful: DID Stairs", then "Exception during DocumentChanged Event"). Cancelling or
+    /// disposing the scope after that is an AccessViolation that kills Revit (seen 3 times), so the scope is left alone and the caller verifies the
+    /// stairs instead. Returns a note for the user when Commit threw, else null.</summary>
+    private static string? CommitScope(StairsEditScope scope, StairsFailuresPreprocessor pre)
+    {
+        try { scope.Commit(pre); return null; }
+        catch (Exception ex)
+        {
+            return "Revit reported an error after the stairs was committed (" + ex.GetType().Name + ": " + ex.Message + "); the result was verified.";
+        }
+    }
+
+    /// <summary>Cancels a scope that was never committed (safe only before Commit started).</summary>
+    private static void CancelScope(StairsEditScope scope)
+    {
+        try { if (scope.IsActive) scope.Cancel(); } catch { /* the original failure is the one to report */ }
+    }
+
     private static void RequireCommitted(TransactionStatus status, string what, StairsFailuresPreprocessor pre)
     {
         if (status != TransactionStatus.Committed)
@@ -427,6 +473,22 @@ public static class StairsFactory
             t.Commit();
         }
         catch { /* best effort */ }
+    }
+
+    /// <summary>The top landing: a sketched landing whose outline is the given polygon, at the top level (curves at its elevation).</summary>
+    private static ElementId CreateTopLanding(Document doc, ElementId stairsId, StairsSpec spec, Prepared prep)
+    {
+        var z = prep.Top.ProjectElevation;
+        var corners = spec.TopLanding!;
+        var loop = new CurveLoop();
+        for (var i = 0; i < corners.Count; i++)
+        {
+            var a = corners[i];
+            var b = corners[(i + 1) % corners.Count];
+            loop.Append(Line.CreateBound(new XYZ(a.X, a.Y, z), new XYZ(b.X, b.Y, z)));
+        }
+        var landing = StairsLanding.CreateSketchedLanding(doc, stairsId, loop, prep.Top.ProjectElevation - prep.Base.ProjectElevation);
+        return landing.Id;
     }
 
     private static List<StairsRun> CreateRuns(Document doc, ElementId stairsId, StairsSpec spec, Prepared prep)
