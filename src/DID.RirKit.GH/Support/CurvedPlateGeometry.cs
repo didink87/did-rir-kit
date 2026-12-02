@@ -26,6 +26,7 @@ static class CurvedPlateGeometry
     const int CurvatureGrid = 25;           // samples per face direction
     const int TrimSamples = 32;             // samples per trim edge
     const int RimSamples = 32;              // lines around a hole used to size its cutter
+    const double SpanTolerance = 1e-5;      // feet: largest intersection tolerance of Span
 
     public static CurvedPlate Build(Brep surface, double thickness, int justification, bool flip,
         IReadOnlyList<Plane> holePlanes, IReadOnlyList<double> diameters, double tol)
@@ -154,7 +155,8 @@ static class CurvedPlateGeometry
         var axis = unitAxis;
         if (!point.IsValid || !axis.Unitize()) throw new ArgumentException("The fastener axis has zero length.");
 
-        var spans = InsideSpans(unholedFeet, point, axis, tol);
+        // Tighter than the Revit vertex tolerance (about 0.16 mm), so the ends of the span, and with them the grip, are accurate.
+        var spans = InsideSpans(unholedFeet, point, axis, Math.Min(tol, SpanTolerance));
         if (spans.Count == 0) throw new ArgumentException(miss);
 
         var best = spans.OrderBy(s => Distance(s)).First();

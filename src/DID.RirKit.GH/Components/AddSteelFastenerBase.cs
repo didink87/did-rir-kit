@@ -156,7 +156,9 @@ public abstract class AddSteelFastenerBase : ElementTrackerComponent
         }
 
         if (!SteelSource.TryReadPlate(host, out var plate))
-            throw new RuntimeException("Host must be a plate made by DID Steel Plate RIR.");
+            throw new RuntimeException(Kind == SteelKind.Anchor ?
+                "Host must be a plate made by DID Steel Plate RIR." :
+                "Host must be a plate made by DID Steel Plate RIR or DID Curved Steel Plate RIR.");
         return new HostPlate(plate, null);
     }
 

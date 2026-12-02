@@ -1,6 +1,6 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds thirteen components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds fourteen components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
@@ -15,6 +15,7 @@ A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.in
 | Add Duct Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever ducts meet |
 | Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe or duct end |
 | DID Steel Plate RIR (`S-Plate`) | DID / Struktur | Steel plate (DirectShape) from a closed boundary, with optional round holes |
+| DID Curved Steel Plate RIR (`S-CPlate`) | DID / Struktur | Curved steel plate (DirectShape) from a surface, with optional round holes directed by planes |
 | DID Steel Bolts RIR (`S-Bolt`) | DID / Struktur | Bolt with hex head and nut through one or more steel plates |
 | DID Steel Anchors RIR (`S-Anchor`) | DID / Struktur | Anchor rod with washer and nut under a steel base plate |
 
@@ -278,11 +279,37 @@ Steel connection parts as pinned DirectShapes in the Structural Connection categ
 | Steel Bolts | Connect (plates; the first sets the default Direction and must contain the point; the head sits on the outermost face along Direction, the nut beyond the opposite one), Point, Direction (normal of the first plate), Diameter (16 mm), Material | Bolt |
 | Steel Anchors | Host (base plate), Point, Direction (plate normal), Diameter (20 mm), Length below the plate (400 mm), Material | Anchor |
 
-- Bolts and anchors need plates made by *DID Steel Plate RIR*; the fastener axis must cross every plate inside its boundary (otherwise that item fails and the others continue).
+- Bolts need plates made by *DID Steel Plate RIR* or *DID Curved Steel Plate RIR* (both can be mixed in one `Connect`); anchors need a flat plate from *DID Steel Plate RIR*. The fastener axis must cross every flat plate inside its boundary and pass through every curved plate (otherwise that item fails and the others continue).
 - Holes are cut by the plate's `Holes` input. Bolts and anchors do **not** cut holes.
 - Sizes appear in schedules through **Comments** (`DID PL 10`, `DID Bolt M16`, `DID Anchor M20 L400`), because Structural Connection schedules have no Family and Type field. Comments is only written when it is empty or already matches `DID PL `, `DID Bolt ` or `DID Anchor `.
 - A plate in `Connect` that is empty or deleted is skipped; the bolt is rebuilt through the remaining plates. A plate recreated with the same geometry keeps its bolts.
 - Recomputing keeps ElementIds; an element you unpin is left alone with a RIR warning.
+
+### DID Curved Steel Plate RIR (`S-CPlate`)
+
+Thickens a surface into a steel plate, drills it in Rhino and sends it to Revit as a pinned DirectShape in the Plates category. All lengths are model units.
+
+| Input | Description (default) |
+| --- | --- |
+| Document | Target document (the active Revit document) |
+| Surface | Surface or face of the plate, flat or curved; trimmed openings are kept. A joined polysurface works when it can be thickened into one solid. Closed solids are refused |
+| Thickness | Plate thickness (10 mm). Where it grows towards the concave side it must be smaller than the curvature radius |
+| Justification | Where the surface lies in the thickness: 0 Bottom (thickness towards the normal), 1 Center, 2 Top (0) |
+| Flip | Flips the plate normal. The normal points up on average; an upright surface keeps its own (false) |
+| Holes | Hole planes. Each hole runs along the plane Z axis and is centred where that axis meets the surface, at the meeting point nearest the plane origin |
+| Hole Diameter | One value for all holes or one per hole (18 mm) |
+| Material | Material of the plate (none) |
+
+| Output | Description |
+| --- | --- |
+| Plate | The Revit element |
+| Geometry | The finished plate solid, in model units |
+
+- **Holes** are driven by planes. A hole is refused (`Hole N: ...`) when its axis misses the surface, is more than 75 degrees from the surface normal, cuts the plate edge, or reaches another part of the plate. Put the origin of each hole plane **on the surface**, especially on folded plates: the origin decides which pass of the plate is drilled.
+- **Bolts.** Wire the plate into `Connect` of *DID Steel Bolts RIR*. To put a bolt in each hole, run the same planes through *Deconstruct Plane*: `Origin` to `Point`, `Z-Axis` to `Direction`. Without `Direction`, and with the curved plate first in `Connect`, the bolt follows the surface normal nearest `Point`. **Anchors do not support curved plates.**
+- **Delete or keep.** Only an empty `Surface` input deletes the plate, including when an upstream component fails and delivers nothing; the bolts that go only through that plate are deleted with it. Any other failure (a surface that cannot be thickened, a refused hole) keeps the existing plate with a warning that ends in `The existing plate was kept.`
+- **Do not Move, Copy or Mirror a curved plate in Revit.** Bolts read the geometry stored on the element when it was made. Revit does not update it, so it goes stale. Change the inputs in Grasshopper instead.
+- `Sent as mesh.` means the element holds a mesh of the plate, because the solid could not be made or the DirectShape rejected it.
 
 ## Workflow: from Rhino curves with User Text (as in the video)
 

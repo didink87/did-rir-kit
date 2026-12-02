@@ -19,7 +19,7 @@ using RirTypes = RhinoInside.Revit.GH.Types;
 namespace DID.RirKit.GH.Components;
 
 /// <summary>
-/// Curved steel plate: the surface is thickened and drilled in Rhino and sent to Revit as a DirectShape (solid, mesh as fallback).
+/// Curved steel plate: the surface is thickened and drilled in Rhino and sent to Revit as a DirectShape (solid; mesh when the solid cannot be made or is rejected).
 /// An unchanged signature keeps the element. Only an empty Surface input deletes it; every error keeps the old element.
 /// </summary>
 public class AddCurvedSteelPlate : ElementTrackerComponent
@@ -160,7 +160,9 @@ public class AddCurvedSteelPlate : ElementTrackerComponent
 
         var document = doc.Value;
 
-        ReconstructElement<ARDB.Element>
+        // The plate output is set once, from what ReconstructElement returns: the created, updated or kept plate, or a plate the
+        // user unpinned (or grouped), which it returns unchanged without calling the delegate, so its bolts are kept.
+        var result = ReconstructElement<ARDB.Element>
         (
             document, _Plate_, old =>
             {
@@ -173,25 +175,28 @@ public class AddCurvedSteelPlate : ElementTrackerComponent
                 try
                 {
                     var (plate, solid) = Solve(DA, document, old, surface);
-                    DA.SetData(_Plate_, plate);
                     DA.SetData(_Geometry_, solid);
                     return plate;
                 }
-                catch (Exception e) when (oldId is not null && document.GetElement(oldId) is { IsValidObject: true } kept)
+                catch (Exception e) when (!IsCancellation(e) && oldId is not null && document.GetElement(oldId) is { IsValidObject: true } kept)
                 {
                     // RIR clears the outputs of an item that throws, so a kept plate is reported as a warning.
                     AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, e.Message + " The existing plate was kept.");
                     Message = SteelDirectShape.AppliedTypeName(document, kept) ?? string.Empty;
-                    DA.SetData(_Plate_, kept);
                     return kept;
                 }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
+                catch (Exception e) when (!IsCancellation(e) && e is ArgumentException or InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
                 {
                     throw new RuntimeException(e.Message);
                 }
             }
         );
+
+        if (result is not null) DA.SetData(_Plate_, result);
     }
+
+    /// <summary>A cancelled solve is passed on as it is. Revit's exception does not derive from the .NET one.</summary>
+    static bool IsCancellation(Exception e) => e is OperationCanceledException or Autodesk.Revit.Exceptions.OperationCanceledException;
 
     (ARDB.Element Plate, Brep Solid) Solve(IGH_DataAccess DA, ARDB.Document document, ARDB.Element? old, Brep surface)
     {
@@ -233,18 +238,51 @@ public class AddCurvedSteelPlate : ElementTrackerComponent
         var payload = CurvedPlatePayload.Serialize(built.Unholed, built.Base, GeometryEncoder.ToInternalLength(1.0));
 
         // Element, signature and payload change together or not at all, so a kept plate is never half updated.
-        ARDB.Element plate;
+        var oldId = old is { IsValidObject: true } ? old.Id : null;
+        var (solid, materialFailure) = ToSolid(built.Solid, document, materialId);
+        ARDB.Element? plate = null;
+        var asMesh = false;
         using (var change = new ARDB.SubTransaction(document))
         {
             change.Start();
             try
             {
-                var (shape, materialMissing) = ToShape(built.Solid, document, materialId);
-                // A plate left without its material is marked, so the next solve does not count it as unchanged and tries again.
-                var written = materialMissing ? signature + NoMaterialMark : signature;
-                // The flat plate record stays empty: the curved payload marks this plate.
-                plate = SteelDirectShape.CreateOrUpdate(document, old, SteelKind.Plate, shape, typeName, written, string.Empty);
-                CurvedPlateSource.Write(plate, payload);
+                ARDB.Element Store(ARDB.Element? target, IList<ARDB.GeometryObject> shape, bool materialMissing)
+                {
+                    // A plate left without its material is marked, so the next solve does not count it as unchanged and tries again.
+                    var written = materialMissing ? signature + NoMaterialMark : signature;
+                    // The flat plate record stays empty: the curved payload marks this plate.
+                    var stored = SteelDirectShape.CreateOrUpdate(document, target, SteelKind.Plate, shape, typeName, written, string.Empty);
+                    CurvedPlateSource.Write(stored, payload);
+                    return stored;
+                }
+
+                if (solid is not null)
+                {
+                    // A nested step, so a rejected solid leaves no empty new element and no half written old one.
+                    using var attempt = new ARDB.SubTransaction(document);
+                    attempt.Start();
+                    try
+                    {
+                        plate = Store(old, new List<ARDB.GeometryObject> { solid }, materialFailure is not null);
+                        attempt.Commit();
+                    }
+                    catch (Autodesk.Revit.Exceptions.ArgumentException)   // the DirectShape does not accept the solid
+                    {
+                        attempt.RollBack();
+                        plate = null;
+                        // The roll back can invalidate the managed handle of the old element.
+                        old = oldId is null ? null : document.GetElement(oldId);
+                    }
+                }
+
+                if (plate is null)
+                {
+                    asMesh = true;
+                    // Mesh faces carry the material themselves.
+                    plate = Store(old, ToMesh(built.Solid, materialId, document.Application.VertexTolerance), false);
+                }
+
                 change.Commit();
             }
             catch
@@ -254,15 +292,20 @@ public class AddCurvedSteelPlate : ElementTrackerComponent
             }
         }
 
+        if (asMesh)
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, SentAsMesh);
+        else if (materialFailure is not null)
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "The material could not be applied to the plate solid: " + materialFailure);
+
         Message = typeName;
         return (plate, built.Solid);
     }
 
     /// <summary>
-    /// The Revit solid of the plate, or a mesh (with a warning) when RIR cannot convert it into a solid.
-    /// <c>MaterialMissing</c> is true when a material was asked for and the shape does not carry it.
+    /// The Revit solid of the plate, or null when RIR cannot convert it into one (the caller then sends a mesh).
+    /// <c>MaterialFailure</c> is set when a material was asked for and could not be given to the solid.
     /// </summary>
-    (IList<ARDB.GeometryObject> Shape, bool MaterialMissing) ToShape(Brep brep, ARDB.Document document, ARDB.ElementId materialId)
+    static (ARDB.Solid? Solid, string? MaterialFailure) ToSolid(Brep brep, ARDB.Document document, ARDB.ElementId materialId)
     {
         IDisposable? context = null;
         string? materialFailure = null;
@@ -275,20 +318,11 @@ public class AddCurvedSteelPlate : ElementTrackerComponent
                 catch (Exception e) { materialFailure = (e.InnerException ?? e).Message; }
             }
             try { solid = GeometryEncoder.ToSolid(brep); }
-            catch (Exception) { solid = null; }   // the mesh below is the fallback
+            catch (Exception e) when (!IsCancellation(e)) { solid = null; }   // the mesh is the fallback
         }
         finally { context?.Dispose(); }           // the context is a stack shared by every RIR conversion
 
-        if (solid is { Faces.Size: > 0 })
-        {
-            if (materialFailure is not null)
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "The material could not be applied to the plate solid: " + materialFailure);
-            return (new List<ARDB.GeometryObject> { solid }, materialFailure is not null);
-        }
-
-        var mesh = ToMesh(brep, materialId, document.Application.VertexTolerance);
-        AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, SentAsMesh);
-        return (mesh, false);   // mesh faces carry the material themselves
+        return (solid is { Faces.Size: > 0 } ? solid : null, materialFailure);
     }
 
     /// <summary>

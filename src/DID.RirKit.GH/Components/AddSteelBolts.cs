@@ -22,7 +22,7 @@ public class AddSteelBolts : AddSteelFastenerBase
     (
         name: "DID Steel Bolts RIR",
         nickname: "S-Bolt",
-        description: "Adds one bolt (DirectShape) per point through steel plates made by DID Steel Plate RIR. The first plate sets the default Direction and must contain the point. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face."
+        description: "Adds one bolt (DirectShape) per point through steel plates made by DID Steel Plate RIR or DID Curved Steel Plate RIR. The bolt axis through Point must cross every plate; the first plate sets the default Direction. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face."
     )
     { }
 
@@ -56,7 +56,7 @@ public class AddSteelBolts : AddSteelFastenerBase
             {
                 Name = "Connect",
                 NickName = "C",
-                Description = "Steel plates to connect, made by DID Steel Plate RIR. The first plate sets the default Direction and must contain the point. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face",
+                Description = "Steel plates to connect, made by DID Steel Plate RIR or DID Curved Steel Plate RIR. The first plate sets the default Direction. The head sits on the outermost face along Direction; the nut beyond the opposite outermost face",
                 Access = GH_ParamAccess.list
             }
         ),
@@ -66,7 +66,7 @@ public class AddSteelBolts : AddSteelFastenerBase
             {
                 Name = "Point",
                 NickName = "P",
-                Description = "Bolt position. It is projected onto the first plate and must lie inside its boundary",
+                Description = "Bolt position; the bolt axis runs through it. On a flat first plate it is projected along the axis onto the plate and must lie inside its boundary. A curved plate is not projected onto: the axis must pass through it, and on a folded plate the pass nearest the point is used",
                 Access = GH_ParamAccess.item
             }
         ),
@@ -76,7 +76,7 @@ public class AddSteelBolts : AddSteelFastenerBase
             {
                 Name = "Direction",
                 NickName = "D",
-                Description = "Bolt axis, pointing from the shaft towards the head. Empty uses the normal of the first plate",
+                Description = "Bolt axis, pointing from the shaft towards the head. Empty uses the normal of the first plate (on a curved plate, the surface normal nearest Point)",
                 Optional = true
             }, ParamRelevance.Occasional
         ),
