@@ -200,6 +200,12 @@ var tests = new List<(string Name, Action Run)>
         Fails(() => Build(Flat(), 1, 0, false, holes, new List<double> { 1.8, 0, 1.8 }), "Hole 1");
         Fails(() => Build(Flat(), 1, 0, false, new List<Rhino.Geometry.Plane> { holes[0], Hole(P(0.5, 30, 0), V(0, 0, 1)) }), "Hole 1");
         Fails(() => Build(Trimmed(), 1, 0, false, new List<Rhino.Geometry.Plane> { Hole(P(8.5, 0, 30), V(0, 0, 1)) }), "Hole 0");
+        // a tilted hole reaches further than its radius: 70 degrees, 2 from the edge, would notch it
+        var tilt = 70 * Math.PI / 180;
+        foreach (var j in new[] { 0, 1, 2 })
+            Fails(() => Build(Flat(), 1, j, false, new List<Rhino.Geometry.Plane> { Hole(P(2, 30, 0), V(Math.Sin(tilt), 0, Math.Cos(tilt))) }), "Hole 0");
+        Solid(Build(Flat(), 1, 0, false, new List<Rhino.Geometry.Plane> { Hole(P(2, 30, 0), V(0, 0, 1)) }).Solid, "vertical hole 2 from the edge");
+        Solid(Build(Flat(), 1, 0, false, new List<Rhino.Geometry.Plane> { Hole(P(6, 30, 0), V(Math.Sin(tilt), 0, Math.Cos(tilt))) }).Solid, "tilted hole 6 from the edge");
     }),
     ("H2", () =>
     {

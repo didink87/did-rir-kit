@@ -58,7 +58,7 @@ static class CurvedPlateGeometry
 
         var solid = unholed;
         for (var i = 0; i < holeCount; i++)
-            solid = Drill(solid, oriented, holePlanes![i], diameters![diameters.Count == 1 ? 0 : i] / 2, thickness, tol, i);
+            solid = Drill(solid, oriented, holePlanes![i], diameters![diameters.Count == 1 ? 0 : i] / 2, thickness, bottom, tol, i);
 
         if (ReferenceEquals(solid, unholed)) solid = unholed.DuplicateBrep();
         return new CurvedPlate(solid, unholed, oriented);
@@ -319,7 +319,7 @@ static class CurvedPlateGeometry
         return points ?? Array.Empty<Point3d>();
     }
 
-    static Brep Drill(Brep solid, Brep oriented, Plane plane, double radius, double thickness, double tol, int index)
+    static Brep Drill(Brep solid, Brep oriented, Plane plane, double radius, double thickness, double bottom, double tol, int index)
     {
         ArgumentException Error(string reason) => new($"Hole {index}: {reason}");
 
@@ -336,13 +336,17 @@ static class CurvedPlateGeometry
         if (tilt > MaxHoleTilt)
             throw Error(string.Format(CultureInfo.InvariantCulture, "the axis is {0:0.#} degrees from the surface normal; the limit is {1}.", tilt, MaxHoleTilt));
 
+        // How far from its centre on the surface a hole reaches anywhere in the thickness: a tilted hole is an ellipse
+        // (r / cos) whose centre drifts sideways with the offset. Vertical holes reach exactly their radius.
+        var tan = Math.Tan(Math.Acos(cos));
+        var clearance = radius / cos + Math.Max(Math.Abs(bottom), Math.Abs(bottom + thickness)) * tan;
         foreach (var edge in oriented.DuplicateNakedEdgeCurves(true, true))
-            if (edge.ClosestPoint(centre, out var t) && edge.PointAt(t).DistanceTo(centre) < radius)
+            if (edge.ClosestPoint(centre, out var t) && edge.PointAt(t).DistanceTo(centre) < clearance)
                 throw Error("it cuts the plate edge.");
 
         // Just long enough to leave the plate here, so other folds of the plate are not touched. Beyond 45 degrees
         // the rim of the cylinder end needs radius * tan(tilt), not just radius, to be clear of the plate.
-        var reach = thickness / cos + radius * Math.Max(1, Math.Tan(Math.Acos(cos))) + 2 * tol;
+        var reach = thickness / cos + radius * Math.Max(1, tan) + 2 * tol;
         var circle = new Circle(new Plane(centre - axis * reach, axis), radius);
         var cutter = new Cylinder(circle, 2 * reach).ToBrep(true, true);
         if (cutter.SolidOrientation == BrepSolidOrientation.Inward) cutter.Flip();
