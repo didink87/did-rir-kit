@@ -171,4 +171,17 @@ New-Icon 'SteelAnchors' {
     $g.DrawRectangle((P $dark 1.2), 8, 4, 8, 3)
     $g.DrawLine((P $dark 2), (Pt 12 22), (Pt 17 22))
 }
+# CurvedSteelPlate: bent steel plate with holes
+New-Icon 'CurvedSteelPlate' {
+    param($g)
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $path.AddBezier((Pt 2 14), (Pt 6 4), (Pt 13 4), (Pt 17 11))
+    $path.AddLine((Pt 17 11), (Pt 22 15))
+    $path.AddBezier((Pt 22 15), (Pt 17 9), (Pt 11 10), (Pt 7 20))
+    $path.CloseFigure()
+    $g.FillPath((B '#B8C4CF'), $path)
+    $g.DrawPath((P $dark 1.6), $path)
+    foreach ($c in @((Pt 7 13), (Pt 11.5 9), (Pt 16.5 11))) { $g.FillEllipse((B $dark), $c.X-1.2, $c.Y-1.2, 2.4, 2.4) }
+    $path.Dispose()
+}
 Get-ChildItem $out -Filter *.png | ForEach-Object { "$($_.Name) $($_.Length)" }
