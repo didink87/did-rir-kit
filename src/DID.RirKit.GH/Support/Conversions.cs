@@ -39,6 +39,18 @@ static class Conversions
     /// each segment being a line or an arc. Anything else throws <see cref="RuntimeException"/>. An arc whose plane is not horizontal is refused (use a horizontal arc); lines keep their plan
     /// projection (start and end keep their Z, so the factory notes that the curve was projected). <paramref name="tolerance"/> is in Rhino model units.
     /// </summary>
+    /// <summary>The corners (internal feet, plan view) of a closed polyline curve, in order, without the repeated first point. A polyline or a polycurve of lines is accepted.</summary>
+    public static IReadOnlyList<Vec3> ToTopLandingCorners(Curve curve)
+    {
+        if (curve is null || !curve.IsValid) throw new RuntimeException("The top landing curve is not valid.");
+        if (!curve.IsClosed || !curve.TryGetPolyline(out var polyline))
+            throw new RuntimeException("The top landing must be a closed polyline (straight edges only).");
+        var corners = new List<Vec3>();
+        for (var i = 0; i < polyline.Count - 1; i++) corners.Add(Feet(polyline[i]));
+        if (corners.Count < 3) throw new RuntimeException("The top landing needs at least 3 corners.");
+        return corners;
+    }
+
     public static IReadOnlyList<StairRunInput> ToStairRunInputs(IEnumerable<Curve> curves, double tolerance)
     {
         var result = new List<StairRunInput>();

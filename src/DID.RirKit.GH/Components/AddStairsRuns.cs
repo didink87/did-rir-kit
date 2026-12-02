@@ -143,6 +143,16 @@ public class AddStairsRuns : ElementTrackerComponent
         (
             JustificationParam(), ParamRelevance.Occasional
         ),
+        new ParamDefinition
+        (
+            new Param_Curve
+            {
+                Name = "Top Landing",
+                NickName = "TLd",
+                Description = "Closed polyline (plan view) for a landing at the top level, joined to the last run, e.g. the gap between the last tread and the floor edge. The landing is a native part of the stairs. Empty: no top landing",
+                Optional = true
+            }, ParamRelevance.Occasional
+        ),
     };
 
     static Param_Integer JustificationParam()
@@ -395,15 +405,23 @@ public class AddStairsRuns : ElementTrackerComponent
 
         var steps = GhInputs.TryGetList<int>(this, DA, "Landing After Step", out var userSteps) ? userSteps.OrderBy(s => s).ToList() : new List<int>();
 
-        var runs = Conversions.ToStairRunInputs(curves, Tolerances.Vertex(document));
+        IReadOnlyList<Vec3>? topLanding = null;
+        if (GhInputs.TryGet<Curve>(this, DA, "Top Landing", out var topLandingCurve)) topLanding = Conversions.ToTopLandingCorners(topLandingCurve);
+
+        var drawn = Conversions.ToStairRunInputs(curves, Tolerances.Vertex(document));
+        // Hand-drawn consecutive straight curves are rarely exactly collinear; Revit then refuses the landing between them (5 mm / 0.5 degrees).
+        var runs = RunAligner.SnapCollinear(drawn, 5.0 / 304.8, 0.5 * Math.PI / 180);
+        if (!runs.SequenceEqual(drawn))
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, "Nearly collinear run curves were aligned onto one axis (within 5 mm and 0.5 degrees) so Revit can place the landing between them.");
 
         // Level elevations and the type's riser/tread limits change the stairs without touching the curves, so they join the signature.
         var signature = StairSignature.Compute(runs, baseLevel.Value.Id.Value, topLevel.Value.Id.Value, type.Id.Value, width, steps, landingDepth,
-            justification, new[] { baseLevel.Value.ProjectElevation, topLevel.Value.ProjectElevation, type.MaxRiserHeight, type.MinTreadDepth });
+            justification, new[] { baseLevel.Value.ProjectElevation, topLevel.Value.ProjectElevation, type.MaxRiserHeight, type.MinTreadDepth }
+                .Concat(topLanding is null ? Array.Empty<double>() : new[] { -12345.678 }.Concat(topLanding.SelectMany(c => new[] { c.X, c.Y }))).ToArray());
 
         var spec = new StairsSpec(baseLevel.Value.Id, topLevel.Value.Id, type.Id, width, runs, steps, landingDepth,
             justification switch { 0 => StairsRunJustification.Left, 2 => StairsRunJustification.Right, _ => StairsRunJustification.Center },
-            signature);
+            signature, topLanding);
 
         try { StairsFactory.Validate(document, spec); }
         catch (ArgumentException e) { throw new RuntimeException(e.Message); }
