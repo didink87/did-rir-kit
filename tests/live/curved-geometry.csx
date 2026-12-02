@@ -80,9 +80,9 @@ Rhino.Geometry.Point3d P(double x, double y, double z) => new Rhino.Geometry.Poi
 Rhino.Geometry.Plane Hole(Rhino.Geometry.Point3d o, Rhino.Geometry.Vector3d z) => new Rhino.Geometry.Plane(o, z);
 Rhino.Geometry.Vector3d V(double x, double y, double z) => new Rhino.Geometry.Vector3d(x, y, z);
 Rhino.Geometry.Brep Flat() => Rhino.Geometry.NurbsSurface.CreateFromCorners(P(0, 0, 0), P(100, 0, 0), P(100, 60, 0), P(0, 60, 0)).ToBrep();
-Rhino.Geometry.Brep Cyl(double fromDeg, double toDeg)   // radius 40 about the Y axis, angles in the XZ plane from +X towards +Z, 60 long
+Rhino.Geometry.Brep Cyl(double fromDeg, double toDeg, double radius = 40)   // radius about the Y axis, angles in the XZ plane from +X towards +Z, 60 long
 {
-    Rhino.Geometry.Point3d At(double deg) => P(40 * Math.Cos(deg * Math.PI / 180), 0, 40 * Math.Sin(deg * Math.PI / 180));
+    Rhino.Geometry.Point3d At(double deg) => P(radius * Math.Cos(deg * Math.PI / 180), 0, radius * Math.Sin(deg * Math.PI / 180));
     var arc = new Rhino.Geometry.Arc(At(fromDeg), At((fromDeg + toDeg) / 2), At(toDeg));
     return Rhino.Geometry.Surface.CreateExtrusion(new Rhino.Geometry.ArcCurve(arc), V(0, 60, 0)).ToBrep();
 }
@@ -111,6 +111,29 @@ Rhino.Geometry.Brep Trimmed(double radius = 8)   // saddle with a round opening
     var result = face.DuplicateFace(false);
     True(result.Faces[0].Loops.Count == 2, "trimmed fixture has no opening");
     return result;
+}
+
+// a plate folded back under itself: legs z = 0 and z = gap (base surface), 40 long, 20 wide
+Rhino.Geometry.Brep Hairpin(double gap)
+{
+    var c = new Rhino.Geometry.PolyCurve();
+    c.Append(new Rhino.Geometry.LineCurve(P(40, 0, 0), P(0, 0, 0)));
+    c.Append(new Rhino.Geometry.Arc(P(0, 0, 0), P(-gap / 2, 0, gap / 2), P(0, 0, gap)));
+    c.Append(new Rhino.Geometry.LineCurve(P(0, 0, gap), P(40, 0, gap)));
+    return Rhino.Geometry.Surface.CreateExtrusion(c, V(0, 20, 0)).ToBrep();
+}
+// every line of the hole (0.95 of the radius) has been emptied half way through the plate
+void Through(Rhino.Geometry.Brep unholed, Rhino.Geometry.Brep holed, Rhino.Geometry.Point3d centre, Rhino.Geometry.Vector3d axis, double radius, string what)
+{
+    axis.Unitize();
+    var x = new Rhino.Geometry.Plane(centre, axis).XAxis; var y = Rhino.Geometry.Vector3d.CrossProduct(axis, x);
+    for (var k = -1; k < 12; k++)
+    {
+        var q = k < 0 ? centre : centre + (x * Math.Cos(k * Math.PI / 6) + y * Math.Sin(k * Math.PI / 6)) * (0.95 * radius);
+        var span = Span(unholed, q, axis);
+        foreach (var f in new[] { 0.05, 0.5, 0.95 })
+            True(!holed.IsPointInside(q + axis * (span.From + f * (span.To - span.From)), 1e-5, true), $"{what}: material left in the hole (line {k}, {f})");
+    }
 }
 
 // ---- tests
@@ -200,6 +223,52 @@ var tests = new List<(string Name, Action Run)>
         Fails(() => Build(Flat(), 1, 0, false, holes, new List<double> { 1.8, 0, 1.8 }), "Hole 1");
         Fails(() => Build(Flat(), 1, 0, false, new List<Rhino.Geometry.Plane> { holes[0], Hole(P(0.5, 30, 0), V(0, 0, 1)) }), "Hole 1");
         Fails(() => Build(Trimmed(), 1, 0, false, new List<Rhino.Geometry.Plane> { Hole(P(8.5, 0, 30), V(0, 0, 1)) }), "Hole 0");
+        foreach (var deg in new[] { 60.0, 74.0 })
+            foreach (var j in new[] { 0, 1, 2 })
+            {
+                var a = deg * Math.PI / 180; var axis = V(Math.Sin(a), 0, Math.Cos(a));
+                var x = Build(Flat(), 1, j, false, new List<Rhino.Geometry.Plane> { Hole(P(50, 30, 0), axis) });
+                Near(Volume(x.Unholed) - Volume(x.Solid), one / Math.Cos(a), one / Math.Cos(a) * 0.01, $"tilt {deg} J{j}");
+                Through(x.Unholed, x.Solid, P(50, 30, 0), axis, 0.9, $"tilt {deg} J{j}");
+            }
+        // strong curvature (radius 3, hole radius 0.9), both bending ways, straight and tilted
+        foreach (var flip in new[] { false, true })
+            foreach (var j in new[] { 0, 1, 2 })
+                foreach (var deg in new[] { 0.0, 40.0 })
+                {
+                    var a = deg * Math.PI / 180; var axis = V(Math.Sin(a), 0, Math.Cos(a));
+                    var x = Build(Cyl(30, 150, 3), 0.5, j, flip, new List<Rhino.Geometry.Plane> { Hole(P(0, 30, 3), axis) });
+                    Solid(x.Solid, "small cylinder");
+                    Through(x.Unholed, x.Solid, P(0, 30, 3), axis, 0.9, $"R3 flip {flip} J{j} tilt {deg}");
+                }
+        // curved double surfaces, tilted
+        foreach (var s in new[] { Saddle(), Wavy() })
+            foreach (var deg in new[] { 60.0, 74.0 })
+            {
+                var a = deg * Math.PI / 180;
+                var q = s.ClosestPoint(P(0, 0, 0));
+                var n = s.Faces[0].NormalAt(0, 0); s.Faces[0].ClosestPoint(q, out var u, out var v); n = s.Faces[0].NormalAt(u, v); n.Unitize();
+                var side = new Rhino.Geometry.Plane(q, n).XAxis;
+                var axis = n * Math.Cos(a) + side * Math.Sin(a);
+                foreach (var j in new[] { 0, 1, 2 })
+                {
+                    var x = Build(s, 1, j, false, new List<Rhino.Geometry.Plane> { Hole(q, axis) });
+                    Solid(x.Solid, "double curved tilted");
+                    True(Volume(x.Unholed) - Volume(x.Solid) > one * 0.9 / Math.Cos(a), $"tilted curved removed {Volume(x.Unholed) - Volume(x.Solid)}");
+                    Through(x.Unholed, x.Solid, q, axis, 0.9, $"double curved {deg} J{j}");
+                }
+            }
+        // a hole on and next to the crease of a folded roof
+        var left = Rhino.Geometry.NurbsSurface.CreateFromCorners(P(0, 0, 0), P(30, 0, 8), P(30, 40, 8), P(0, 40, 0)).ToBrep();
+        var right = Rhino.Geometry.NurbsSurface.CreateFromCorners(P(30, 0, 8), P(60, 0, 0), P(60, 40, 0), P(30, 40, 8)).ToBrep();
+        var roof = Rhino.Geometry.Brep.JoinBreps(new[] { left, right }, Tol)[0];
+        foreach (var at in new[] { P(30, 20, 8), P(30.4, 20, 8 - 0.4 * 8 / 30) })
+            foreach (var j in new[] { 0, 1, 2 })
+            {
+                var x = Build(roof, 1, j, false, new List<Rhino.Geometry.Plane> { Hole(at, V(0, 0, 1)) });
+                Solid(x.Solid, "crease");
+                Through(x.Unholed, x.Solid, at, V(0, 0, 1), 0.9, $"crease {at.X} J{j}");
+            }
         // a tilted hole reaches further than its radius: 70 degrees, 2 from the edge, would notch it
         var tilt = 70 * Math.PI / 180;
         foreach (var j in new[] { 0, 1, 2 })
@@ -236,6 +305,29 @@ var tests = new List<(string Name, Action Run)>
         Near(far.From, 19, 0.001, "far from"); Near(far.To, 20, 0.001, "far to");
         var within = Span(r.Unholed, P(40.25, 30, 0), V(1, 0, 0));
         Near(within.From, -0.25, 0.001, "within from"); Near(within.To, 0.75, 0.001, "within to");
+    }),
+    ("H5", () =>
+    {
+        // hairpin: the cutter must follow the justification and leave the other leg alone
+        foreach (var gap in new[] { 1.2, 0.2 })
+        {
+            var s = Hairpin(gap);
+            var n = Normal(Build(s, 0.05).Base, P(20, 10, 0));
+            foreach (var j in new[] { 0, 2 })
+            {
+                var flip = j == 0 ? n.Z > 0 : n.Z < 0;   // either way the lower leg fills z -1..0, the upper one z gap..gap+1
+                var x = Build(s, 1, j, flip, new List<Rhino.Geometry.Plane> { Hole(P(20, 10, -5), V(0, 0, 1)) });
+                var what = $"gap {gap} J{j}";
+                Solid(x.Solid, what);
+                True(x.Unholed.IsPointInside(P(20, 10, -0.5), Tol, true) && x.Unholed.IsPointInside(P(20, 10, gap + 0.5), Tol, true), what + " fixture");
+                True(!x.Solid.IsPointInside(P(20, 10, -0.5), Tol, true), what + " not holed");
+                foreach (var z in new[] { 0.02, 0.5, 0.98 })
+                    True(x.Solid.IsPointInside(P(20, 10, gap + z), 1e-5, true), $"{what} other leg cut at {z}");
+                Near(Volume(x.Unholed) - Volume(x.Solid), Math.PI * 0.81, 0.02, what + " removed");
+                True(x.Solid.Faces.Count == x.Unholed.Faces.Count + 1, $"{what} faces {x.Unholed.Faces.Count} -> {x.Solid.Faces.Count}");
+                Through(x.Unholed, x.Solid, P(20, 10, 0), V(0, 0, 1), 0.9, what);
+            }
+        }
     }),
     ("T1", () =>
     {
@@ -279,6 +371,8 @@ var tests = new List<(string Name, Action Run)>
     {
         var s = Saddle();
         var a = Sig(s);
+        // the hashed text carries a version token: this is the flat plate signature from before "v1;"
+        True(Sig(Flat()) != "cplate|e9c0fd8d70fba9fca26f2b1666030eaf26bd25f08f8e1091e8d405331f1a8209", "signature has no version token");
         True(a.StartsWith("cplate|") && a.Length == 7 + 64, a);
         True(a == Sig(s.DuplicateBrep()) && a == Sig(Saddle()), "duplicate differs");
         var moved = s.Faces[0].UnderlyingSurface().ToNurbsSurface();

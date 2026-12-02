@@ -25,6 +25,7 @@ static class CurvedPlateGeometry
     const double MaxHoleTilt = 75;          // degrees between hole axis and surface normal
     const int CurvatureGrid = 25;           // samples per face direction
     const int TrimSamples = 32;             // samples per trim edge
+    const int RimSamples = 32;              // lines around a hole used to size its cutter
 
     public static CurvedPlate Build(Brep surface, double thickness, int justification, bool flip,
         IReadOnlyList<Plane> holePlanes, IReadOnlyList<double> diameters, double tol)
@@ -58,7 +59,7 @@ static class CurvedPlateGeometry
 
         var solid = unholed;
         for (var i = 0; i < holeCount; i++)
-            solid = Drill(solid, oriented, holePlanes![i], diameters![diameters.Count == 1 ? 0 : i] / 2, thickness, bottom, tol, i);
+            solid = Drill(solid, unholed, oriented, holePlanes![i], diameters![diameters.Count == 1 ? 0 : i] / 2, thickness, bottom, tol, i);
 
         if (ReferenceEquals(solid, unholed)) solid = unholed.DuplicateBrep();
         return new CurvedPlate(solid, unholed, oriented);
@@ -82,6 +83,7 @@ static class CurvedPlateGeometry
         }
         void Point(Point3d p) { Num(p.X, tol); Num(p.Y, tol); Num(p.Z, tol); }
 
+        Raw("v1");                          // version of this text layout
         Int(surface.Faces.Count);
         foreach (var face in surface.Faces)
         {
@@ -319,7 +321,7 @@ static class CurvedPlateGeometry
         return points ?? Array.Empty<Point3d>();
     }
 
-    static Brep Drill(Brep solid, Brep oriented, Plane plane, double radius, double thickness, double bottom, double tol, int index)
+    static Brep Drill(Brep solid, Brep unholed, Brep oriented, Plane plane, double radius, double thickness, double bottom, double tol, int index)
     {
         ArgumentException Error(string reason) => new($"Hole {index}: {reason}");
 
@@ -331,7 +333,8 @@ static class CurvedPlateGeometry
         if (hits.Length == 0) throw Error("the plane axis does not pass through the surface.");
         var centre = hits.OrderBy(p => p.DistanceToSquared(plane.Origin)).First();
 
-        var cos = Math.Min(1, Math.Abs(axis * NormalNear(oriented, centre)));
+        var normal = NormalNear(oriented, centre);
+        var cos = Math.Min(1, Math.Abs(axis * normal));
         var tilt = Math.Acos(cos) * 180 / Math.PI;
         if (tilt > MaxHoleTilt)
             throw Error(string.Format(CultureInfo.InvariantCulture, "the axis is {0:0.#} degrees from the surface normal; the limit is {1}.", tilt, MaxHoleTilt));
@@ -344,11 +347,9 @@ static class CurvedPlateGeometry
             if (edge.ClosestPoint(centre, out var t) && edge.PointAt(t).DistanceTo(centre) < clearance)
                 throw Error("it cuts the plate edge.");
 
-        // Just long enough to leave the plate here, so other folds of the plate are not touched. Beyond 45 degrees
-        // the rim of the cylinder end needs radius * tan(tilt), not just radius, to be clear of the plate.
-        var reach = thickness / cos + radius * Math.Max(1, tan) + 2 * tol;
-        var circle = new Circle(new Plane(centre - axis * reach, axis), radius);
-        var cutter = new Cylinder(circle, 2 * reach).ToBrep(true, true);
+        var (from, to, middle) = CutterExtent(unholed, centre, axis, normal, radius, thickness, bottom, tol);
+        var circle = new Circle(new Plane(centre + axis * from, axis), radius);
+        var cutter = new Cylinder(circle, to - from).ToBrep(true, true);
         if (cutter.SolidOrientation == BrepSolidOrientation.Inward) cutter.Flip();
 
         var result = Brep.CreateBooleanDifference(solid, cutter, tol);
@@ -356,8 +357,50 @@ static class CurvedPlateGeometry
             throw Error("it could not be cut into one valid solid.");
         var holed = result[0];
         if (holed.SolidOrientation == BrepSolidOrientation.Inward) holed.Flip();
-        if (holed.Faces.Count <= solid.Faces.Count && holed.IsPointInside(centre, tol, true))
+        if (holed.IsPointInside(middle, tol, true))
             throw Error("it did not cut the plate.");
         return holed;
+    }
+
+    /// <summary>
+    /// Where the hole cutter starts and ends along the axis, measured from <paramref name="centre"/>: just beyond the two plate
+    /// faces over the footprint of the hole, so that nearby folds of the plate are not touched. A flat plate gives the offset range
+    /// divided by the cosine plus radius * tan(tilt); curvature and creases are measured on lines parallel to the axis.
+    /// <c>Middle</c> is the point on the axis half way through the plate.
+    /// </summary>
+    static (double From, double To, Point3d Middle) CutterExtent(Brep unholed, Point3d centre, Vector3d axis, Vector3d normal,
+        double radius, double thickness, double bottom, double tol)
+    {
+        var c = axis * normal;              // signed: the axis may point against the plate normal
+        var tan = Math.Sqrt(Math.Max(0, 1 - c * c)) / Math.Abs(c);
+        var middle = (bottom + thickness / 2) / c;
+        var from = Math.Min(bottom / c, (bottom + thickness) / c) - radius * tan;
+        var to = Math.Max(bottom / c, (bottom + thickness) / c) + radius * tan;
+
+        // First direction along the tilt, so the extreme lines of a tilted hole are sampled exactly.
+        var x = normal - axis * c;
+        if (x.Length < 1e-9) x.PerpendicularTo(axis);
+        x.Unitize();
+        var y = Vector3d.CrossProduct(axis, x);
+
+        var centreMiddle = middle;
+        foreach (var (ring, count) in new[] { (0.0, 1), (radius / 2, RimSamples / 4), (radius, RimSamples) })
+            for (var k = 0; k < count; k++)
+            {
+                var angle = 2 * Math.PI * k / count;
+                var offset = (x * Math.Cos(angle) + y * Math.Sin(angle)) * ring;
+                var expected = middle - offset * normal / c;     // middle of the plate on this line if it were flat
+                var probe = centre + offset + axis * expected;
+                AxisSpan span;
+                try { span = Span(unholed, probe, axis, tol); }
+                catch (ArgumentException) { continue; }
+                if (Math.Max(span.From, -span.To) > radius) continue;   // another part of the plate
+                from = Math.Min(from, expected + span.From);
+                to = Math.Max(to, expected + span.To);
+                if (ring == 0) centreMiddle = expected + (span.From + span.To) / 2;
+            }
+
+        var pad = 2 * tol + 0.02 * radius;  // clear of the faces, also between the sampled lines
+        return (from - pad, to + pad, centre + axis * centreMiddle);
     }
 }
