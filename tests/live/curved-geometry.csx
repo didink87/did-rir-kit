@@ -254,7 +254,11 @@ var tests = new List<(string Name, Action Run)>
                 {
                     var x = Build(s, 1, j, false, new List<Rhino.Geometry.Plane> { Hole(q, axis) });
                     Solid(x.Solid, "double curved tilted");
-                    True(Volume(x.Unholed) - Volume(x.Solid) > one * 0.9 / Math.Cos(a), $"tilted curved removed {Volume(x.Unholed) - Volume(x.Solid)}");
+                    // a single sheet: a far longer cylinder removes the true volume of the hole
+                    var longer = new Rhino.Geometry.Cylinder(new Rhino.Geometry.Circle(new Rhino.Geometry.Plane(q - axis * 10, axis), 0.9), 20).ToBrep(true, true);
+                    if (longer.SolidOrientation == Rhino.Geometry.BrepSolidOrientation.Inward) longer.Flip();
+                    var truth = Volume(x.Unholed) - Volume(Rhino.Geometry.Brep.CreateBooleanDifference(x.Unholed, longer, Tol).Single());
+                    Near(Volume(x.Unholed) - Volume(x.Solid), truth, truth * 0.001, $"double curved {deg} J{j} removed");
                     Through(x.Unholed, x.Solid, q, axis, 0.9, $"double curved {deg} J{j}");
                 }
             }
