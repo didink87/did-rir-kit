@@ -154,7 +154,20 @@ static class CurvedPlateGeometry
         var axis = unitAxis;
         if (!point.IsValid || !axis.Unitize()) throw new ArgumentException("The fastener axis has zero length.");
 
-        var hits = AxisHits(unholedFeet, point, axis, tol, out var overlaps);
+        var spans = InsideSpans(unholedFeet, point, axis, tol);
+        if (spans.Count == 0) throw new ArgumentException(miss);
+
+        var best = spans.OrderBy(s => Distance(s)).First();
+        return new AxisSpan(best.From, best.To);
+    }
+
+    /// <summary>How far parameter 0 is from the span.</summary>
+    static double Distance((double From, double To) span) => Math.Max(0, Math.Max(span.From, -span.To));
+
+    /// <summary>Every pass of the line through the solid, as parameters from <paramref name="point"/>.</summary>
+    static List<(double From, double To)> InsideSpans(Brep solid, Point3d point, Vector3d axis, double tol)
+    {
+        var hits = AxisHits(solid, point, axis, tol, out var overlaps);
         var cuts = hits.Concat(overlaps).Select(p => (p - point) * axis).OrderBy(s => s).ToList();
         for (var i = cuts.Count - 1; i > 0; i--)
             if (cuts[i] - cuts[i - 1] <= tol) cuts.RemoveAt(i);
@@ -163,14 +176,11 @@ static class CurvedPlateGeometry
         var spans = new List<(double From, double To)>();
         for (var i = 0; i + 1 < cuts.Count; i++)
         {
-            if (!unholedFeet.IsPointInside(point + axis * ((cuts[i] + cuts[i + 1]) / 2), tol, true)) continue;
+            if (!solid.IsPointInside(point + axis * ((cuts[i] + cuts[i + 1]) / 2), tol, true)) continue;
             if (spans.Count > 0 && spans[^1].To == cuts[i]) spans[^1] = (spans[^1].From, cuts[i + 1]);
             else spans.Add((cuts[i], cuts[i + 1]));
         }
-        if (spans.Count == 0) throw new ArgumentException(miss);
-
-        var best = spans.OrderBy(s => Math.Max(0, Math.Max(s.From, -s.To))).First();
-        return new AxisSpan(best.From, best.To);
+        return spans;
     }
 
     /// <summary>Unit plate normal (face orientation respected) at the point of <paramref name="orientedBase"/> closest to <paramref name="point"/>.</summary>
@@ -347,7 +357,7 @@ static class CurvedPlateGeometry
             if (edge.ClosestPoint(centre, out var t) && edge.PointAt(t).DistanceTo(centre) < clearance)
                 throw Error("it cuts the plate edge.");
 
-        var (from, to, middle) = CutterExtent(unholed, centre, axis, normal, radius, thickness, bottom, tol);
+        var (from, to, middle) = CutterExtent(unholed, centre, axis, normal, radius, thickness, bottom, tol, Error);
         var circle = new Circle(new Plane(centre + axis * from, axis), radius);
         var cutter = new Cylinder(circle, to - from).ToBrep(true, true);
         if (cutter.SolidOrientation == BrepSolidOrientation.Inward) cutter.Flip();
@@ -366,10 +376,11 @@ static class CurvedPlateGeometry
     /// Where the hole cutter starts and ends along the axis, measured from <paramref name="centre"/>: just beyond the two plate
     /// faces over the footprint of the hole, so that nearby folds of the plate are not touched. A flat plate gives the offset range
     /// divided by the cosine plus radius * tan(tilt); curvature and creases are measured on lines parallel to the axis.
-    /// <c>Middle</c> is the point on the axis half way through the plate.
+    /// <c>Middle</c> is the point on the axis half way through the plate. Refuses the hole when the plate cannot be found on one
+    /// of those lines, or when another pass of the plate along one of them lies within the cutter.
     /// </summary>
     static (double From, double To, Point3d Middle) CutterExtent(Brep unholed, Point3d centre, Vector3d axis, Vector3d normal,
-        double radius, double thickness, double bottom, double tol)
+        double radius, double thickness, double bottom, double tol, Func<string, ArgumentException> error)
     {
         var c = axis * normal;              // signed: the axis may point against the plate normal
         var tan = Math.Sqrt(Math.Max(0, 1 - c * c)) / Math.Abs(c);
@@ -384,6 +395,7 @@ static class CurvedPlateGeometry
         var y = Vector3d.CrossProduct(axis, x);
 
         var centreMiddle = middle;
+        var others = new List<(double From, double To)>();      // other passes of the plate, from the centre like from and to
         foreach (var (ring, count) in new[] { (0.0, 1), (radius / 2, RimSamples / 4), (radius, RimSamples) })
             for (var k = 0; k < count; k++)
             {
@@ -391,16 +403,21 @@ static class CurvedPlateGeometry
                 var offset = (x * Math.Cos(angle) + y * Math.Sin(angle)) * ring;
                 var expected = middle - offset * normal / c;     // middle of the plate on this line if it were flat
                 var probe = centre + offset + axis * expected;
-                AxisSpan span;
-                try { span = Span(unholed, probe, axis, tol); }
-                catch (ArgumentException) { continue; }
-                if (Math.Max(span.From, -span.To) > radius) continue;   // another part of the plate
-                from = Math.Min(from, expected + span.From);
-                to = Math.Max(to, expected + span.To);
-                if (ring == 0) centreMiddle = expected + (span.From + span.To) / 2;
+                var spans = InsideSpans(unholed, probe, axis, tol).OrderBy(s => Distance(s)).ToList();
+                if (spans.Count == 0 || Distance(spans[0]) > radius)
+                    throw error("the plate cannot be followed over the whole footprint of the hole.");
+                var own = spans[0];
+                from = Math.Min(from, expected + own.From);
+                to = Math.Max(to, expected + own.To);
+                if (ring == 0) centreMiddle = expected + (own.From + own.To) / 2;
+                others.AddRange(spans.Skip(1).Select(s => (expected + s.From, expected + s.To)));
             }
 
         var pad = 2 * tol + 0.02 * radius;  // clear of the faces, also between the sampled lines
-        return (from - pad, to + pad, centre + axis * centreMiddle);
+        from -= pad;
+        to += pad;
+        if (others.Any(o => o.From < to && o.To > from))
+            throw error("another part of the plate is within reach of the hole.");
+        return (from, to, centre + axis * centreMiddle);
     }
 }

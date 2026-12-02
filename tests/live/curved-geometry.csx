@@ -332,6 +332,23 @@ var tests = new List<(string Name, Action Run)>
                 Through(x.Unholed, x.Solid, P(20, 10, 0), V(0, 0, 1), 0.9, what);
             }
         }
+        // a tilted hole whose cutter would reach the other leg is refused, not cut as a wedge
+        var sixty = V(Math.Sin(Math.PI / 3), 0, Math.Cos(Math.PI / 3));
+        var tiltedHole = new List<Rhino.Geometry.Plane> { Hole(P(20, 10, 0), sixty) };
+        var narrow = Hairpin(0.2);
+        var down = Normal(Build(narrow, 0.05).Base, P(20, 10, 0));
+        foreach (var j in new[] { 0, 2 })
+        {
+            var m = Fails(() => Build(narrow, 1, j, j == 0 ? down.Z > 0 : down.Z < 0, tiltedHole), "Hole 0");
+            True(m == "Hole 0: another part of the plate is within reach of the hole.", m);
+        }
+        // with room to spare the same tilted hole is cut and the other leg stays whole
+        var open = Hairpin(6);
+        var side = Normal(Build(open, 0.05).Base, P(20, 10, 0));
+        var y = Build(open, 1, 0, side.Z > 0, tiltedHole);
+        Near(Volume(y.Unholed) - Volume(y.Solid), Math.PI * 0.81 / 0.5, 0.03, "tilted hairpin removed");
+        True(y.Solid.Faces.Count == y.Unholed.Faces.Count + 1, "tilted hairpin faces");
+        Through(y.Unholed, y.Solid, P(20, 10, 0), sixty, 0.9, "tilted hairpin");
     }),
     ("T1", () =>
     {
