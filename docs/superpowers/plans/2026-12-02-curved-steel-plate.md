@@ -35,8 +35,7 @@
 **Files:** Create `tests/live/curved-plate-spike.md`.
 
 - [x] Offset + lubang + `ToSolid` pada 5 surface (selesai 2026-12-02: semua solid, selisih volume 0–0,34%, pelana 2,08%; JSON 19–55 KB).
-- [ ] Jalankan di konteks API Revit (Revit MCP atau `RhinoInside.Revit.Revit.EnqueueIdlingAction`) pada `Project1`, dalam transaksi yang di-rollback: material per face lewat `GeometryEncoder.Context.MaterialId`; DirectShape `OST_StructConnectionPlates` berisi solid; `SetShape` mempertahankan ID; field ES string 300 KB tersimpan dan terbaca; selidiki selisih volume pelana.
-- [ ] Tulis hasil; bila material atau DirectShape gagal, STOP dan tanya user.
+- [x] Material, DirectShape, `SetShape` ID tetap, ES 2 000 000 karakter, simpan+buka ulang: lolos (`tests/live/curved-plate-spike.md`).
 
 ### Task 2: Core — gabungan rentang
 
@@ -58,7 +57,7 @@
 
 **Produces:** `CurvedPlateSource.Write(Element e, string payload)`, `bool TryRead(Element e, out string payload)`, `void Clear(Element e)`; skema `DID_RirKit_CurvedPlate`, GUID `6F0B2C41-9D57-4E0B-9C3A-2B7E5D1A8F64`, field `Payload`, `Version` (int = 1). Pola sama dengan `SteelSource.cs`.
 
-- [ ] Uji hidup `CurvedSource_RoundTrip_300KB` (string 300 000 karakter) dan `CurvedSource_Absent_False`. Bila Task 1 menemukan batas lebih kecil: `Write` memecah ke field array; catat. Commit.
+- [ ] Uji hidup `CurvedSource_RoundTrip_300KB` (string 300 000 karakter) dan `CurvedSource_Absent_False`. Satu field string cukup (Task 1). Uji hidup dijalankan lewat jembatan idle RIR bila Revit MCP masih timeout. Commit.
 
 ### Task 4: GH — geometri pelat lengkung (RhinoCommon saja)
 
@@ -93,7 +92,7 @@ Aturan: pola `AddSteelPlate.cs`. Input `Surface` kosong → hapus (return null).
 
 **Consumes:** Task 2, 3, 4.
 
-Aturan: host dibaca sebagai datar (`SteelSource.TryReadPlate`) atau lengkung (`CurvedPlateSource.TryRead`); selain itu pesan lama. Semua datar → jalur lama `ThroughPlates` tanpa perubahan. Ada lengkung → span per host + `FastenerSpans.Frame`. `Direction` kosong dan host pertama lengkung → `NormalNear`. Angkur + host lengkung → `RuntimeException("Anchors do not support curved plates yet.")`.
+Aturan: periksa `CurvedPlateSource.TryRead` **dulu** (pelat lengkung menulis skema lama dengan `Plate` kosong), baru `SteelSource.TryReadPlate`; selain itu pesan lama. Semua datar → jalur lama `ThroughPlates` tanpa perubahan. Ada lengkung → span per host + `FastenerSpans.Frame`. `Direction` kosong dan host pertama lengkung → `NormalNear`. Angkur + host lengkung → `RuntimeException("Anchors do not support curved plates yet.")`.
 
 - [ ] Build, uji Core lolos → commit.
 
