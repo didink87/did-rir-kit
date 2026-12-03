@@ -116,7 +116,9 @@ public static class ManualFitting
         if (targets.Count >= 3)
         {
             var anglePlans = probes.Where(p => p.PairSlopes is not null).ToList();
-            if (anglePlans.Count > 0 && !FitAngle(doc, instance, anglePlans, want))
+            if (anglePlans.Count > 0
+                && !(targets.Count == 4 && FitBranchAngles(doc, instance, anglePlans, want))
+                && !FitAngle(doc, instance, anglePlans, want))
             {
                 double deg = PairAngles(want).Min() * 180 / Math.PI;
                 throw Fail(family, $"angle parameter of '{family}' does not match {deg.ToString("0.##", CultureInfo.InvariantCulture)}°", prefixed: false);
@@ -210,6 +212,7 @@ public static class ManualFitting
         public Parameter Param = null!;
         public List<(int Conn, Qty Quantity, double Ratio)> Sizes = new();   // connector quantity change per unit of parameter
         public double[]? PairSlopes;                                         // change of each pairwise connector angle per unit; null when no direction changes
+        public List<int> Turned = new();                                     // ids of the connectors whose direction changes
     }
 
     /// <summary>
@@ -273,7 +276,7 @@ public static class ManualFitting
             var b = before[i];
             var a = after[i];
             if (b.Id != a.Id) return null;
-            if (b.Dir.AngleTo(a.Dir) > 1e-6) dirChanged = true;
+            if (b.Dir.AngleTo(a.Dir) > 1e-6) { dirChanged = true; probe.Turned.Add(b.Id); }
             if (Math.Abs(a.Radius - b.Radius) > 1e-9) probe.Sizes.Add((b.Id, Qty.Radius, (a.Radius - b.Radius) / delta));
             if (Math.Abs(a.Width - b.Width) > 1e-9) probe.Sizes.Add((b.Id, Qty.Width, (a.Width - b.Width) / delta));
             if (Math.Abs(a.Height - b.Height) > 1e-9) probe.Sizes.Add((b.Id, Qty.Height, (a.Height - b.Height) / delta));
@@ -361,6 +364,68 @@ public static class ManualFitting
             Restore(doc, p, v0);
         }
         return false;
+    }
+
+    /// <summary>
+    /// A cross whose two branches have an angle parameter each (M_Cross 'Angle 1' / 'Angle 2'): sets both so
+    /// the angle from a run connector to each branch connector equals the angle between the target
+    /// directions. Targets are in joint order: run, run, branch, branch. Parameters are restored on failure.
+    /// </summary>
+    private static bool FitBranchAngles(Document doc, FamilyInstance fi, List<ParamProbe> plans, IReadOnlyList<XYZ> want)
+    {
+        var branches = plans.Where(p => p.Turned.Count == 1).GroupBy(p => p.Turned[0])
+            .Select(g => (Conn: g.Key, g.First().Param)).ToList();
+        if (branches.Count != 2) return false;
+        var runs = Snap(fi).Select(s => s.Id).Where(id => branches.All(b => b.Conn != id)).ToList();
+        if (runs.Count != 2) return false;
+
+        var wantSorted = PairAngles(want).OrderBy(v => v).ToArray();
+        var originals = branches.Select(b => b.Param.AsDouble()).ToArray();
+
+        // Which run connector faces target 0 and which branch takes target 2 follows from the family; try all.
+        foreach (int run in runs)
+        foreach (var (first, second) in new[] { (branches[0], branches[1]), (branches[1], branches[0]) })
+        {
+            if (SetAngle(doc, fi, first.Param, run, first.Conn, want[0].AngleTo(want[2])) &&
+                SetAngle(doc, fi, second.Param, run, second.Conn, want[0].AngleTo(want[3])) &&
+                AngleError(fi, wantSorted) <= DirectionTolerance)
+                return true;
+            for (int i = 0; i < branches.Count; i++) Restore(doc, branches[i].Param, originals[i]);
+        }
+        return false;
+    }
+
+    /// <summary>Secant search for the parameter value that puts <paramref name="target"/> radians between two connectors.</summary>
+    private static bool SetAngle(Document doc, FamilyInstance fi, Parameter p, int fromId, int toId, double target)
+    {
+        double Measure()
+        {
+            var snap = Snap(fi);
+            return snap.First(s => s.Id == fromId).Dir.AngleTo(snap.First(s => s.Id == toId).Dir);
+        }
+
+        try
+        {
+            double value = p.AsDouble(), angle = Measure();
+            double next = value - ProbeAngle;
+            for (int i = 0; i < 6; i++)
+            {
+                if (Math.Abs(angle - target) <= 1e-6) return true;
+                if (!p.Set(next)) return false;
+                doc.Regenerate();
+                double measured = Measure();
+                double slope = (measured - angle) / (next - value);
+                (value, angle) = (next, measured);
+                if (Math.Abs(angle - target) <= 1e-6) return true;
+                if (Math.Abs(slope) < 1e-9) return false;
+                next = value + (target - angle) / slope;
+            }
+            return Math.Abs(angle - target) <= DirectionTolerance / 2;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static double TryAngle(Document doc, FamilyInstance fi, Parameter p, double value, double[] wantSorted)

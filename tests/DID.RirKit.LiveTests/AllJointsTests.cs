@@ -291,6 +291,50 @@ public static class AllJointsTests
         AssertBranchAngle(results.Single(r => r.Fitting is not null).Fitting!, curves[2], 45);
     }
 
+    /// <summary>
+    /// Crosses that NewCrossFitting refuses: skewed branches, one of them also kinked. Uses the first pipe
+    /// type whose cross rule is a family with two branch angle parameters ('M_Cross - Generic').
+    /// </summary>
+    [LiveTest]
+    public static void Join_PipeObliqueCross(Document doc)
+    {
+        var type = new FilteredElementCollector(doc).OfClass(typeof(PipeType)).Cast<PipeType>().FirstOrDefault(t =>
+        {
+            var m = t.RoutingPreferenceManager;
+            return m.GetNumberOfRules(RoutingPreferenceRuleGroupType.Crosses) > 0 &&
+                   doc.GetElement(m.GetRule(RoutingPreferenceRuleGroupType.Crosses, 0).MEPPartId) is FamilySymbol s &&
+                   s.FamilyName == "M_Cross - Generic";
+        }) ?? throw new LiveAssertException("fixture: no pipe type with 'M_Cross - Generic' as cross");
+        var system = new FilteredElementCollector(doc).OfClass(typeof(PipingSystemType)).FirstElementId();
+
+        // branch directions in degrees from the run: skewed, skewed + kinked both ways
+        var cases = new[] { (95.1, 275.1), (94.7, 275.8), (85.8, 264.6) };
+        var curves = new List<MEPCurve>();
+        for (int k = 0; k < cases.Length; k++)
+        {
+            var p = Mm(0, 10000 * k, Z);
+            XYZ Arm(double deg) => p + Mm(2500 * Math.Cos(deg * Math.PI / 180), 2500 * Math.Sin(deg * Math.PI / 180), 0);
+            foreach (var deg in new[] { 0, 180, cases[k].Item1, cases[k].Item2 })
+                curves.Add(PipeFactory.Create(doc, new PipeSpec(system, type.Id, AnyLevel(doc).Id, p, Arm(deg), 15 / MmPerFoot)));
+        }
+        doc.Regenerate();
+        var (joints, results) = JoinAll(doc, curves, false);
+        AssertTrue(JointClassifier.Summarize(joints) == "Cross 3", $"summary '{JointClassifier.Summarize(joints)}'");
+        AssertJoined(joints, results, curves, "oblique cross");
+        foreach (var i in Connected(joints))
+        {
+            AssertTrue(results[i].Detail.Contains(" · angled"), results[i].Detail);
+            foreach (var end in joints[i].Ends)
+            {
+                var c = FittingChain.EndConnector(curves[end.PipeIndex], end.EndIndex);
+                var other = c.AllRefs.Cast<Connector>().First(r => r.Owner.Id == results[i].Fitting!.Id);
+                double off = 180 - c.CoordinateSystem.BasisZ.AngleTo(other.CoordinateSystem.BasisZ) * 180 / Math.PI;
+                AssertNear(0, off, 0.5, $"joint {i} pipe {end.PipeIndex}: fitting connector off the pipe axis (deg)");
+            }
+        }
+        Rejoin(doc, curves, false, joints, results);
+    }
+
     [LiveTest]
     public static void Join_DuctLateralRound60(Document doc)
     {

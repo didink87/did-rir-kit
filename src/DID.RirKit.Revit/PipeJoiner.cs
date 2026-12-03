@@ -203,7 +203,9 @@ public static class PipeJoiner
                     var message = RoutingPreflight.Check(type, joint.Kind);
                     if (message is not null) throw new InvalidOperationException(message);
                 }
-                created = CreateClassic(doc, joint, pipes);
+                created = joint.Kind == JointKind.Cross && IsOblique(joint)
+                    ? JoinObliqueCross(doc, joint, pipes, types, out suffix)
+                    : CreateClassic(doc, joint, pipes);
                 break;
         }
 
@@ -367,6 +369,43 @@ public static class PipeJoiner
             $"No loaded {(duct ? "duct" : "pipe")} fitting family for a {shape} {noun}. " +
             $"Load one or connect '{(noun == "wye" ? "Wye" : "Lateral")} Fitting'." +
             (duct && shape == ConnectorProfileType.Rectangular ? " For rectangular branches use 'Taps'." : ""));
+    }
+
+    // Revit's NewCrossFitting only takes right angles with two straight runs; 0.1 degree is the slack.
+    private static bool IsOblique(Joint joint) =>
+        Math.Abs(Angle(joint.Ends[2].Outward, joint.Ends[0].Outward) - 90) > 0.1 ||
+        Math.Abs(Angle(joint.Ends[3].Outward, joint.Ends[0].Outward) - 90) > 0.1;
+
+    // Places the routing preference's cross family by hand and sets the angle of each branch.
+    private static FamilyInstance JoinObliqueCross(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes,
+                                                   List<MEPCurveType> types, out string suffix)
+    {
+        var manager = types[0].RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Crosses;
+        var symbols = Enumerable.Range(0, manager.GetNumberOfRules(group))
+            .Select(i => doc.GetElement(manager.GetRule(group, i).MEPPartId) as FamilySymbol)
+            .OfType<FamilySymbol>()
+            .ToList();
+
+        doc.Regenerate();
+        var targets = joint.Ends.Select(e => new ManualTarget(pipes[e.PipeIndex], e.EndIndex)).ToList();
+        var point = new XYZ(joint.Point.X, joint.Point.Y, joint.Point.Z);
+        InvalidOperationException? lastError = null;
+        foreach (var symbol in symbols)
+        {
+            try
+            {
+                var fitting = ManualFitting.Place(doc, symbol, point, targets, out var warning);
+                suffix = warning is null ? " · angled" : " · angled · " + warning;
+                doc.Regenerate();
+                return fitting;
+            }
+            catch (InvalidOperationException ex)
+            {
+                lastError = ex; // rolled back; try the next rule
+            }
+        }
+        throw lastError ?? new InvalidOperationException("The routing preferences have no cross family that can be placed.");
     }
 
     private static FamilyInstance JoinTap(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, List<MEPCurveType> types)
