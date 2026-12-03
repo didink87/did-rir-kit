@@ -1,6 +1,6 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds fourteen components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds fifteen components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.in
 | Add Duct | RI Tools / MEP | One Revit duct (rectangular, round or oval) per straight curve |
 | Add Duct Connection | RI Tools / MEP | Elbow, tee, lateral, wye, tap, cross, transition or union wherever ducts meet |
 | Add Cap Open Ends | RI Tools / MEP | Cap on each open pipe or duct end |
+| Add Fixture Connection (`FixCon`) | RI Tools / MEP | Connects each piping connector of a fixture (sprinkler head, plumbing fixture, equipment) to the nearest pipe: drop, armover and tap |
 | DID Steel Plate RIR (`S-Plate`) | DID / Struktur | Steel plate (DirectShape) from a closed boundary, with optional round holes |
 | DID Curved Steel Plate RIR (`S-CPlate`) | DID / Struktur | Curved steel plate (DirectShape) from a surface, with optional round holes directed by planes |
 | DID Steel Bolts RIR (`S-Bolt`) | DID / Struktur | Bolt with hex head and nut through one or more steel plates |
@@ -269,6 +270,36 @@ Add Pipe Connection has the same `Taps`, `Lateral Fitting` and `Wye Fitting` inp
 
 Ends connected to another element are left alone. The cap family comes from the *Caps* routing rule of the pipe or duct type. A rectangular duct cap family that cannot take the duct's size is placed with the Warning `Cap · size not matched`.
 
+### Add Fixture Connection (`FixCon`)
+
+| Input | Description |
+| --- | --- |
+| Document (hidden) | Document of the fixture and pipes. Empty uses the active Revit document |
+| Fixture | Family instance with pipe connectors (sprinkler head, plumbing fixture, equipment, pipe accessory) |
+| Pipes | Branch pipes the fixture may connect to. Each connector picks the nearest pipe of its own system classification |
+| Pipe Type | Pipe type of the drop and armover. Empty uses the type of the branch pipe |
+| Diameter | Armover diameter in Rhino model units. Empty uses the fixture connector size. The drop always takes the connector size |
+| Max Distance | Longest armover in Rhino model units. Pipes farther away are ignored. Empty means 2 m |
+
+| Output | Description |
+| --- | --- |
+| Pipes | Drops and armovers of the fixture |
+| Fittings | Elbows and taps of the fixture |
+| Detail | One line per fixture connector: what connected, what failed and why |
+
+**Sprinklers.** `Split Pipe Curves` -> `Add Pipe` (system type `Sprinkler`) -> place the heads with RIR *Add Component (Location)* -> `Add Fixture Connection` (`Fixture` = the heads, `Pipes` = the branches). The branch pipes are never split or moved: the tap joins the unsplit branch.
+
+- **Prerequisite:** the pipe type of the branch needs a tap rule. Add a *Branch Connection* (tap) family to *Junctions* in the type's Routing Preferences (for example `Branch Connection - Threaded - Generic`). Without it the Detail line says `pipe type '...' has no tap: add a Branch Connection/tap family to Junctions in Routing Preferences`. The kit never edits the user's pipe type.
+- Each piping connector (at most 4 per fixture, ordered by connector id) gets a drop along its own direction, an armover and a 90 degree tap on the nearest branch of the same system classification (a sprinkler goes to a `Sprinkler` pipe, a cold water connector to a cold water pipe). A drop straight under the branch gets no armover and no elbow.
+- The drop takes the connector size. When the pipe type has no segment size equal to it, the drop takes the next larger size of the type and a transition fitting joins it to the fixture. A `Diameter` different from the connector size is handled at the knee elbow (drop and armover of different sizes).
+- A head that is neither on the branch axis (within about 1.5 mm) nor at least one branch diameter off it has no room for an elbow and a tap. That branch is skipped with the reason `armover is shorter than the branch diameter, too short for an elbow and a tap`; move the head onto the axis or further off.
+- `Max Distance` limits the armover only. The drop along the connector direction is not limited, so when nothing nearer qualifies a branch far along that direction (for example on the floor above an upright head) can be chosen.
+- Reordering the `Fixture` list or removing a head from the middle is handled in one solve: a connector joined to a run this component made for another list position is not "already connected"; that run is deleted and the connector is routed again. A head removed from the list ends up disconnected and its pipes are reused or deleted.
+- The new pipes join the branch's piping system after the transaction commits.
+- Recomputing keeps ElementIds. Moving a head moves its own drop and arm and rebuilds only its elbow and tap.
+
+v1 limits: flat armover (a sanitary connector gets the Detail note `flat armover, check slope`, no pipe slope), 90 degree tap only, at most 4 piping connectors per fixture, `Max Distance` default 2 m, the fixture is never moved or rotated. Connector directions are not always vertical (the loaded water closet cold water connector points +Y, the lavatory sanitary connector -Y); the drop follows the real connector direction.
+
 ### DID Steel Plate RIR (`S-Plate`), DID Steel Bolts RIR (`S-Bolt`), DID Steel Anchors RIR (`S-Anchor`)
 
 Steel connection parts as pinned DirectShapes in the Structural Connection categories (Plates, Bolts, Anchors). Advance Steel is not used (it hung Revit); see `docs/PRINSIP-RIR.md`, Steel as DirectShape. All lengths are model units; empty optional inputs use the defaults below.
@@ -372,7 +403,7 @@ Thickens a surface into a steel plate, drills it in Rhino and sends it to Revit 
 - A rectangular union does not exist as a family: two collinear rectangular ducts of the same size are connected directly (`· direct`).
 - Opening a file that has a missing link raises a modal "Unresolved References" dialog that blocks Revit (and the Revit MCP) until it is dismissed.
 - Add Floor (Sloped): no `SlabShapeEditor` shape points, no "Slope %" input. Boundaries that change topology between solves create a new floor.
-- Add Cap Open Ends takes one pipe per iteration and tracks two cap positions per pipe.
+- Add Cap Open Ends takes one pipe per iteration and tracks two cap positions per pipe. It reads two positions and then writes two, which RIR's single cursor turns into three positions per iteration; it is stable only because the kit matches the existing caps again (see `docs/PRINSIP-RIR.md`, Findings 31).
 - Add Pipe Connection keeps only fittings it created itself. On the first solve over pipes that already have fittings (made in Revit or by another component), those fittings are deleted and recreated from the pipe type's Routing Preferences families.
 - Plugin errors on load: if the components do not appear, check the file is in `Libraries-Inside-Revit-2026\DID-RirKit` and not in `Libraries`.
 - Deleting a floor strip deletes the railing hosted on it; the Railing component moves the railing to the new strip before removing the old one.
@@ -394,7 +425,7 @@ Thickens a surface into a steel plate, drills it in Rhino and sends it to Revit 
   ```
 
   Paste the printed snippet into `mcp__revit__send_code_to_revit`. Details in `tests/live/README.md`.
-- **Grasshopper end-to-end**: procedure and results in `tests/live/gh-e2e.md` (pipes) and `tests/live/gh-e2e-duct.md` (ducts, all joint kinds, pipe regression). Duct spike findings: `tests/live/duct-spike.md`.
+- **Grasshopper end-to-end**: procedure and results in `tests/live/gh-e2e.md` (pipes) and `tests/live/gh-e2e-duct.md` (ducts, all joint kinds, pipe regression). Duct spike findings: `tests/live/duct-spike.md`. Fixture connection: `tests/live/gh-e2e-fixture.md` (end-to-end) and `tests/live/fixture-spike.md` (API spike).
 - **Stairs**: spike `tests/live/stairs-spike.md`, component smoke tests `tests/live/gh-smoke-stairs.md`, end-to-end `tests/live/gh-e2e-stairs.md`. Stair factory tests cannot run inside a transaction and use the no-transaction runner described in `tests/live/README.md`.
 
 ## Repository layout
