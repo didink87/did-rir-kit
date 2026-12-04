@@ -105,6 +105,39 @@ public static class FixtureConnectorTests
         AssertTrue(HeadConnector(head).IsConnected, "sprinkler connector is not connected");
     }
 
+    // NewTakeoffFitting fails for a vertical branch into a main that is skewed in plan; the kit rolls a side tap.
+    [LiveTest]
+    public static void Fixture_SkewedBranch_DirectlyBelow_ConnectsAndRerunKeepsIds(Document doc)
+    {
+        var branch = PipeFactory.Create(doc, new PipeSpec(SprinklerSystem(doc).Id, SprinklerTapType(doc).Id, LevelAtZero(doc).Id,
+            Mm(0, 0, 3000), Mm(1800, 3560, 3000), 32 / MmPerFoot));
+        doc.Regenerate();
+        var (a, b) = Ends(branch);
+        var head = Sprinkler(doc, 900, 1780, 2000);
+
+        var r1 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, Array.Empty<FixtureSlot?>());
+        var s1 = r1.Slots[0];
+        AssertTrue(s1.Drop is not null && s1.Tap is not null && s1.Arm is null, $"not connected: {Text(r1)}");
+        AssertTrue(HeadConnector(head).IsConnected, "sprinkler connector is not connected");
+        AssertTrue(s1.Tap!.MEPModel.ConnectorManager.Connectors.Cast<Connector>()
+            .Count(c => c.IsConnected && c.AllRefs.Cast<Connector>().Any(r => r.Owner.Id == branch.Id || r.Owner.Id == s1.Drop!.Id)) == 2,
+            "tap does not join drop and branch");
+        var (a2, b2) = Ends(branch);
+        AssertTrue(a.IsAlmostEqualTo(a2, 1e-6) && b.IsAlmostEqualTo(b2, 1e-6), "branch endpoints changed");
+
+        int pipes = PipeCount(doc);
+        var r2 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, r1.Slots.ToArray());
+        AssertTrue(r2.Slots[0].Drop?.Id == s1.Drop!.Id && r2.Slots[0].Tap?.Id == s1.Tap.Id, $"ids changed: {Text(r2)}");
+        AssertTrue(PipeCount(doc) == pipes, "rerun changed the pipe count");
+
+        ElementTransformUtils.MoveElement(doc, head.Id, Mm(180, 356, 0)); // along the branch: still straight below
+        doc.Regenerate();
+        var r3 = FixtureConnector.Connect(doc, head, new[] { branch }, null, null, MaxDistance, r2.Slots.ToArray());
+        AssertTrue(r3.Slots[0].Drop?.Id == s1.Drop.Id && r3.Slots[0].Tap is not null, $"moved head: {Text(r3)}");
+        AssertTrue(HeadConnector(head).IsConnected, "sprinkler connector is not connected after the move");
+        AssertTrue(PipeCount(doc) == pipes, "move changed the pipe count");
+    }
+
     [LiveTest]
     public static void Fixture_Lavatory_OnlyColdConnected(Document doc)
     {
