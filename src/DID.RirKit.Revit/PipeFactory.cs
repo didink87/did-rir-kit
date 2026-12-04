@@ -86,6 +86,18 @@ public static class PipeFactory
                $"Nearest size: {Mm(nearest)} mm.";
     }
 
+    /// <summary>
+    /// <paramref name="diameterFeet"/> when it is a nominal size of the pipe type's segments (or the type has no
+    /// sizes); otherwise the smallest size above it, or the largest size when every size is smaller.
+    /// </summary>
+    public static double FitDiameter(PipeType type, double diameterFeet)
+    {
+        var sizes = SegmentSizes(type);
+        if (sizes.Count == 0 || sizes.Any(s => Math.Abs(s - diameterFeet) <= SizeTableTolerance)) return diameterFeet;
+        var larger = sizes.Where(s => s > diameterFeet).ToList();
+        return larger.Count > 0 ? larger.Min() : sizes.Max();
+    }
+
     private static bool Matches(Pipe pipe, PipeSpec spec, double tol)
     {
         if (!PipeSource.TryRead(pipe, out var start, out var end)) return false;

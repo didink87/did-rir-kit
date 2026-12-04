@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using DID.RirKit.Core;
@@ -85,6 +85,29 @@ public class JointClassifierTests
         Assert.Equal(new[] { 2, 3, 0, 1 }, Pipes(j));
         Assert.Equal("", j.Note);
     }
+
+    // main run X (pipes 0,1) straight; branches cross it obliquely at angle 'a' and kink by 'k' degrees
+    static IReadOnlyList<Joint> Oblique(double a, double k, double mainKink = 0)
+    {
+        static double R(double d) => d * Math.PI / 180;
+        return C(
+            E(0, 1, 5, 5, 0, 1, 0, 0, 0.2),
+            E(1, 0, 5, 5, 0, -Math.Cos(R(mainKink)), -Math.Sin(R(mainKink)), 0, 0.2),
+            E(2, 1, 5, 5, 0, Math.Cos(R(a)), Math.Sin(R(a)), 0, 0.4),
+            E(3, 0, 5, 5, 0, Math.Cos(R(a + 180 + k)), Math.Sin(R(a + 180 + k)), 0, 0.4));
+    }
+
+    [Theory, InlineData(94.7, 1.1), InlineData(85.4, -1.1), InlineData(90, 2.9)]
+    public void Four_KinkedBranches_IsCross_StraightRunFirst(double angle, double kink)
+    {
+        var j = Assert.Single(Oblique(angle, kink));
+        Assert.Equal(JointKind.Cross, j.Kind);
+        Assert.Equal(new[] { 0, 1, 2, 3 }, Pipes(j));
+    }
+
+    [Theory, InlineData(95, 3.5, 0), InlineData(95, 1.0, 1.0)]
+    public void Four_TooBent_IsUnsupported(double angle, double kink, double mainKink)
+        => Assert.Equal(JointKind.Unsupported, Assert.Single(Oblique(angle, kink, mainKink)).Kind);
 
     [Fact] public void Five_IsUnsupported()
     {

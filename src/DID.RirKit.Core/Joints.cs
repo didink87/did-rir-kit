@@ -26,6 +26,9 @@ public static class JointClassifier
 {
     const double DiameterEpsilon = 1e-9;
 
+    /// <summary>How far (radians, 3 degrees) the second run of a cross may bend at the joint.</summary>
+    const double CrossKinkRadians = 3 * Math.PI / 180;
+
     static readonly JointKind[] SummaryOrder =
         { JointKind.Elbow, JointKind.Tee, JointKind.Lateral, JointKind.Wye, JointKind.Tap, JointKind.Cross, JointKind.Transition, JointKind.Union, JointKind.Unsupported };
 
@@ -139,6 +142,10 @@ public static class JointClassifier
                     .OrderBy(r => r[0], SizeComparer.Instance)
                     .ToArray();
                 return Make(JointKind.Cross, runs[0].Concat(runs[1]));
+            case 4 when pairs.Count == 1 && KinkedRun(group, pairs[0]) is { } kinked:
+                // The exact run leads: the fitting aligns with it and angles each branch on its own.
+                var straight = BySize(new[] { group[pairs[0].A], group[pairs[0].B] });
+                return Make(JointKind.Cross, straight.Concat(BySize(kinked)));
             default:
                 return Make(JointKind.Unsupported, BySize(group), "no two straight runs through this junction");
         }
@@ -180,6 +187,13 @@ public static class JointClassifier
             }
         }
         return best;
+    }
+
+    // The two ends outside the straight run, when they still face nearly opposite ways.
+    static PipeEnd[]? KinkedRun(PipeEnd[] g, (int A, int B) run)
+    {
+        var rest = g.Where((_, k) => k != run.A && k != run.B).ToArray();
+        return rest[0].Outward.Unit().Dot(rest[1].Outward.Unit()) <= -Math.Cos(CrossKinkRadians) ? rest : null;
     }
 
     static bool Disjoint((int A, int B) p, (int A, int B) q) => p.A != q.A && p.A != q.B && p.B != q.A && p.B != q.B;

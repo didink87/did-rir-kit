@@ -203,7 +203,9 @@ public static class PipeJoiner
                     var message = RoutingPreflight.Check(type, joint.Kind);
                     if (message is not null) throw new InvalidOperationException(message);
                 }
-                created = CreateClassic(doc, joint, pipes);
+                created = joint.Kind == JointKind.Cross && IsOblique(joint)
+                    ? JoinObliqueCross(doc, joint, pipes, types, out suffix)
+                    : CreateClassic(doc, joint, pipes);
                 break;
         }
 
@@ -369,6 +371,43 @@ public static class PipeJoiner
             (duct && shape == ConnectorProfileType.Rectangular ? " For rectangular branches use 'Taps'." : ""));
     }
 
+    // Revit's NewCrossFitting only takes right angles with two straight runs; 0.1 degree is the slack.
+    private static bool IsOblique(Joint joint) =>
+        Math.Abs(Angle(joint.Ends[2].Outward, joint.Ends[0].Outward) - 90) > 0.1 ||
+        Math.Abs(Angle(joint.Ends[3].Outward, joint.Ends[0].Outward) - 90) > 0.1;
+
+    // Places the routing preference's cross family by hand and sets the angle of each branch.
+    private static FamilyInstance JoinObliqueCross(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes,
+                                                   List<MEPCurveType> types, out string suffix)
+    {
+        var manager = types[0].RoutingPreferenceManager;
+        const RoutingPreferenceRuleGroupType group = RoutingPreferenceRuleGroupType.Crosses;
+        var symbols = Enumerable.Range(0, manager.GetNumberOfRules(group))
+            .Select(i => doc.GetElement(manager.GetRule(group, i).MEPPartId) as FamilySymbol)
+            .OfType<FamilySymbol>()
+            .ToList();
+
+        doc.Regenerate();
+        var targets = joint.Ends.Select(e => new ManualTarget(pipes[e.PipeIndex], e.EndIndex)).ToList();
+        var point = new XYZ(joint.Point.X, joint.Point.Y, joint.Point.Z);
+        InvalidOperationException? lastError = null;
+        foreach (var symbol in symbols)
+        {
+            try
+            {
+                var fitting = ManualFitting.Place(doc, symbol, point, targets, out var warning);
+                suffix = warning is null ? " · angled" : " · angled · " + warning;
+                doc.Regenerate();
+                return fitting;
+            }
+            catch (InvalidOperationException ex)
+            {
+                lastError = ex; // rolled back; try the next rule
+            }
+        }
+        throw lastError ?? new InvalidOperationException("The routing preferences have no cross family that can be placed.");
+    }
+
     private static FamilyInstance JoinTap(Document doc, Joint joint, IReadOnlyList<MEPCurve> pipes, List<MEPCurveType> types)
     {
         foreach (var type in types)
@@ -383,7 +422,7 @@ public static class PipeJoiner
         sub.Start();
         try
         {
-            var tap = doc.Create.NewTakeoffFitting(branch, pipes[joint.TapHost]);
+            var tap = Takeoff(doc, branch, pipes[end.PipeIndex], pipes[joint.TapHost]);
             sub.Commit();
             doc.Regenerate();
             return tap;
@@ -397,6 +436,80 @@ public static class PipeJoiner
         {
             sub.Dispose();
         }
+    }
+
+    // NewTakeoffFitting fails ("Failed to insert takeoff") when a pipe taps a main from above or below and the
+    // main is not exactly along X or Y in plan. A horizontal side tap works at any plan angle.
+    private static FamilyInstance Takeoff(Document doc, Connector branch, MEPCurve branchCurve, MEPCurve host)
+    {
+        var attempt = new SubTransaction(doc);
+        attempt.Start();
+        try
+        {
+            var tap = doc.Create.NewTakeoffFitting(branch, host);
+            attempt.Commit();
+            return tap;
+        }
+        catch (Exception e) when (e is InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            attempt.RollBack();
+            if (branchCurve is not Pipe pipe || host is not Pipe main) throw;
+            return RolledTakeoff(doc, branch, pipe, main) ?? throw e;
+        }
+        finally
+        {
+            attempt.Dispose();
+        }
+    }
+
+    // Taps a temporary stub from the side of the main, rolls stub and tap around the main's axis to the real
+    // branch direction, then swaps the stub for the real pipe. Null when the case does not apply.
+    // The caller's SubTransaction undoes everything if a later step throws.
+    private static FamilyInstance? RolledTakeoff(Document doc, Connector branch, Pipe pipe, Pipe main)
+    {
+        var line = (Line)((LocationCurve)main.Location).Curve;
+        var axis = line.Direction;
+        var side = axis.CrossProduct(XYZ.BasisZ);
+        if (side.IsZeroLength()) return null; // vertical main
+        side = side.Normalize();
+
+        var atStart = branch.Origin;
+        var run = ((LocationCurve)pipe.Location).Curve;
+        int near = run.GetEndPoint(0).DistanceTo(atStart) <= run.GetEndPoint(1).DistanceTo(atStart) ? 0 : 1;
+        var far = run.GetEndPoint(1 - near);
+        var point = line.Origin + axis * (atStart - line.Origin).DotProduct(axis);
+        if (Math.Abs((far - point).Normalize().DotProduct(axis)) > 1e-3) return null; // pipe taps are 90 degrees only
+        var outward = far - point;
+        outward -= axis * outward.DotProduct(axis);
+        if (outward.IsZeroLength()) return null;
+        outward = outward.Normalize();
+        if (Math.Abs(outward.DotProduct(side)) > 1 - 1e-6) return null; // already a side tap: rolling cannot help
+
+        var stub = Pipe.Create(doc, main.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM).AsElementId(),
+            pipe.GetTypeId(), pipe.get_Parameter(BuiltInParameter.RBS_START_LEVEL_PARAM).AsElementId(),
+            point + side * Math.Max(3.0, branch.Radius * 20), point);
+        stub.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(branch.Radius * 2);
+        doc.Regenerate();
+        var tap = doc.Create.NewTakeoffFitting(FittingChain.EndConnector(stub, 1), main);
+        doc.Regenerate();
+
+        var angle = Math.Atan2(side.CrossProduct(outward).DotProduct(axis), side.DotProduct(outward));
+        ElementTransformUtils.RotateElements(doc, new List<ElementId> { stub.Id, tap.Id },
+            Line.CreateUnbound(point, axis), angle);
+        doc.Regenerate();
+
+        var socket = PhysicalConnectors(tap).First(c => c.AllRefs.Cast<Connector>().Any(r => r.Owner.Id == stub.Id));
+        var end = socket.Origin;
+        foreach (var r in socket.AllRefs.Cast<Connector>().Where(r => r.Owner.Id == stub.Id).ToList())
+            socket.DisconnectFrom(r);
+        doc.Delete(stub.Id);
+
+        ((LocationCurve)pipe.Location).Curve = near == 0 ? Line.CreateBound(end, far) : Line.CreateBound(far, end);
+        doc.Regenerate();
+        var trimmed = pipe.ConnectorManager.Connectors.Cast<Connector>()
+            .Where(c => c.ConnectorType == ConnectorType.End).OrderBy(c => c.Origin.DistanceTo(end)).First();
+        trimmed.ConnectTo(PhysicalConnectors(tap).OrderBy(c => c.Origin.DistanceTo(end)).First());
+        return tap;
     }
 
     /// <summary>
