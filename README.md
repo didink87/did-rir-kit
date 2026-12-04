@@ -1,6 +1,12 @@
 # DID RIR Kit
 
-A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR) that adds fifteen components:
+A Grasshopper plugin for [Rhino.Inside.Revit](https://github.com/mcneel/rhino.inside-revit) (RIR). Draw curves in Rhino and get a connected Revit **pipe and duct network** with fittings, caps and sprinkler / plumbing fixture connections. It also includes components for sloped floors, railings, stairs and steel connection parts.
+
+**[Download the installer (latest release)](https://github.com/didink87/did-rir-kit/releases/latest)** · Revit 2026 · Rhino 8 · [MIT licence](LICENSE)
+
+**Quick start for piping:** `Split Pipe Curves` → `Add Pipe` → `Add Pipe Connection` → `Add Cap Open Ends`, plus `Add Fixture Connection` for sprinkler heads and plumbing fixtures.
+
+The plugin adds fifteen components:
 
 | Component | Grasshopper location | What it does |
 | --- | --- | --- |
@@ -33,7 +39,18 @@ Panel names `Arsitektur` and `MEP` are the literal names shown in Grasshopper.
 
 ## Install
 
-1. Close Revit (it works with Revit open too, but the new version is only active after a restart).
+### Installer (recommended, no build tools needed)
+
+1. Download `DID-RirKit-<version>-Revit2026.zip` from the [latest release](https://github.com/didink87/did-rir-kit/releases/latest) and extract the whole ZIP.
+2. Close Revit (it works with Revit open too, but the new version is only active after a restart).
+3. Double-click `install.cmd`. No administrator rights are needed. The scripts are unsigned: if Windows SmartScreen appears, choose *More info* → *Run anyway*.
+4. Start Revit, start Rhino.Inside.Revit, open Grasshopper.
+
+To remove the plugin, double-click `uninstall.cmd`.
+
+### Build from source
+
+1. Clone the repository. Rhino 8, Revit 2026 and Rhino.Inside.Revit must be installed in their default folders.
 2. In the repo folder run:
 
    ```powershell
@@ -45,7 +62,9 @@ Panel names `Arsitektur` and `MEP` are the literal names shown in Grasshopper.
    **Do not** copy the plugin to the plain `Grasshopper\Libraries` folder: Grasshopper would silently skip it there
    (see `docs/PRINSIP-RIR.md`, section 1, item 6). `deploy.ps1` also removes an old copy from that folder.
 3. Start Revit, start Rhino.Inside.Revit, open Grasshopper. The components appear in the tabs listed above.
-   For another Revit year use `-RevitYear 2027`.
+   `-RevitYear` changes only the install folder; the build references the Revit 2026 API.
+
+To build the release ZIP: `powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Version 1.0.0`.
 
 ## Units
 
@@ -202,6 +221,7 @@ The pipe stores its source curve in Revit (Extensible Storage). If the source, p
 | 3 | no collinear pair, coplanar | Wye |
 | 3 | branch ends on the side of an unsplit pipe, `Taps` true | Tap |
 | 4 | two collinear pairs | Cross |
+| 4 | one straight run, a second run crossing it at another angle (may bend up to 3° at the joint) | Angled cross (`· angled`) |
 | other | | Unsupported (explained in Details) |
 
 How each kind is formed is in the table under *Add Duct Connection*. Ends of different piping systems that coincide are not joined. The message summarizes the joints, for example `Elbow 2, Tee 2, Cross 1`. A joint that already has the right fitting is kept (`· kept` in Details). Reducers that Revit adds for different diameters are separate fittings and are not in `Connections`.
@@ -252,6 +272,7 @@ Add Pipe Connection has the same `Taps`, `Lateral Fitting` and `Wye Fitting` inp
 | Wye | 3 ends, coplanar, no 90 degree branch | Family placed manually (a Wye family cannot be a routing rule) |
 | Tap | branch ends on the body of an unsplit main, `Taps` true | Revit API (`NewTakeoffFitting`), family from the Junction rule; the branch is trimmed, the main is not split |
 | Cross | 4 ends, two collinear pairs | Revit API (`NewCrossFitting`) |
+| Angled cross | 4 ends, not at right angles | The cross family of the routing preferences is placed manually; it needs an angle parameter per branch (`Angle 1`, `Angle 2`, as in `M_Cross - Generic`) |
 | Transition | two collinear ends of different size or shape | Revit API (`NewTransitionFitting`) |
 | Union | two collinear ends, same size | Revit API (`NewUnionFitting`); if the type has no Union rule, the two ends are connected directly (`· direct`, no fitting) |
 | Cap | open end | Pipes: `PlaceCapOnOpenEnds`. Ducts: family of the Caps rule placed manually |
@@ -297,6 +318,7 @@ Ends connected to another element are left alone. The cap family comes from the 
 - Reordering the `Fixture` list or removing a head from the middle is handled in one solve: a connector joined to a run this component made for another list position is not "already connected"; that run is deleted and the connector is routed again. A head removed from the list ends up disconnected and its pipes are reused or deleted.
 - The new pipes join the branch's piping system after the transaction commits.
 - Recomputing keeps ElementIds. Moving a head moves its own drop and arm and rebuilds only its elbow and tap.
+- **Skewed branches.** Revit cannot insert a tap from above or below into a horizontal pipe that is not along X or Y in plan. The kit then taps a temporary stub from the side and rolls it into place.
 
 v1 limits: flat armover (a sanitary connector gets the Detail note `flat armover, check slope`, no pipe slope), 90 degree tap only, at most 4 piping connectors per fixture, `Max Distance` default 2 m, the fixture is never moved or rotated. Connector directions are not always vertical (the loaded water closet cold water connector points +Y, the lavatory sanitary connector -Y); the drop follows the real connector direction.
 
@@ -408,11 +430,12 @@ Thickens a surface into a steel plate, drills it in Rhino and sends it to Revit 
 - Plugin errors on load: if the components do not appear, check the file is in `Libraries-Inside-Revit-2026\DID-RirKit` and not in `Libraries`.
 - Deleting a floor strip deletes the railing hosted on it; the Railing component moves the railing to the new strip before removing the old one.
 - Stairs: Revit refuses the automatic landing between two lines that meet corner to corner at 90 degrees (leave a gap); `StairsEditScope` cannot start inside an open RIR transaction, so after the first item of a solve (or after an upstream RIR writer) the stairs is made one solve later, with the message `waiting for Revit...`; Position `Stringer` was verified on the factory only, not through the component; the `S-Rail` nickname is shared with Sloped Railing; deleting the component right after a deferred solve can leave an untracked pending stair (sub-second window).
+- The tap into a skewed pipe from above or below passed the live fixture tests (12 of 12) before a final 90 degree guard was added; that guard and the live joint tests have not been re-run in Revit since.
 - Tested only on Revit 2026, RIR 1.35, Rhino 8.24.
 
 ## Tests
 
-- **Core unit tests** (no Rhino or Revit needed, 80 tests):
+- **Core unit tests** (no Rhino or Revit needed, 191 tests):
 
   ```powershell
   dotnet test tests/DID.RirKit.Core.Tests
@@ -441,4 +464,4 @@ samples/               sample pipe network script, duct network description
 
 ## Licence
 
-The repository has no licence file yet. `AddSlopedFloor.cs` is adapted from Rhino.Inside.Revit (MIT, Robert McNeel & Associates); see `THIRD-PARTY-NOTICES.md`.
+MIT, see [LICENSE](LICENSE). `AddSlopedFloor.cs` is adapted from Rhino.Inside.Revit (MIT, Robert McNeel & Associates); see `THIRD-PARTY-NOTICES.md`.

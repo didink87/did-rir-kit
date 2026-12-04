@@ -6,6 +6,8 @@
 
 ## Rhino.Inside.Revit
 
+`Add Floor (Sloped)` is adapted from `AddSlopedFloor.cs` of Rhino.Inside.Revit.
+
 This project references assemblies from Rhino.Inside.Revit
 (https://github.com/mcneel/rhino.inside-revit), which is distributed under the MIT License.
 

@@ -1,0 +1,15 @@
+DID RIR Kit - Grasshopper plugin for Rhino.Inside.Revit
+
+Requirements: Windows, Revit 2026, Rhino 8, Rhino.Inside.Revit 1.35 or newer.
+
+Install
+  1. Extract the whole ZIP.
+  2. Close Revit (recommended).
+  3. Double-click install.cmd. No administrator rights are needed.
+     If Windows SmartScreen appears, choose "More info" > "Run anyway".
+  4. Start Revit, start Rhino.Inside.Revit, open Grasshopper.
+     Pipe, duct and fixture components are on the "RI Tools" tab, panel "MEP".
+
+Uninstall: double-click uninstall.cmd.
+
+Documentation: https://github.com/didink87/did-rir-kit
